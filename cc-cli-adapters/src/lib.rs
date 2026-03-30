@@ -15,7 +15,7 @@ pub use codex::CodexAdapter;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,6 +32,45 @@ pub fn no_window_command(program: &str) -> std::process::Command {
     cmd
 }
 
+/// 将 Windows 上的脚本包装为可直接执行的命令。
+///
+/// `portable-pty` / `std::process::Command` 对 `.ps1`、`.cmd`、`.bat`
+/// 这类脚本入口并不总能像交互 shell 那样自动解析，因此这里统一显式包装。
+pub fn resolve_command_for_spawn(path: &Path) -> (String, Vec<String>) {
+    #[cfg(windows)]
+    {
+        let path_str = path.to_string_lossy().into_owned();
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase());
+
+        match ext.as_deref() {
+            Some("ps1") => (
+                "pwsh".to_string(),
+                vec![
+                    "-NoLogo".to_string(),
+                    "-NoProfile".to_string(),
+                    "-ExecutionPolicy".to_string(),
+                    "Bypass".to_string(),
+                    "-File".to_string(),
+                    path_str,
+                ],
+            ),
+            Some("cmd") | Some("bat") => (
+                "cmd.exe".to_string(),
+                vec!["/d".to_string(), "/c".to_string(), path_str],
+            ),
+            _ => (path_str, Vec::new()),
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        (path.to_string_lossy().into_owned(), Vec::new())
+    }
+}
+
 /// 带超时执行子进程，返回 stdout（超时或失败返回 None）
 ///
 /// 使用轮询方案，能正确 kill 超时进程，避免僵尸进程。
@@ -41,8 +80,10 @@ pub fn run_with_timeout(
     args: &[String],
     timeout: Duration,
 ) -> Option<String> {
-    let mut cmd = no_window_command(&cmd.to_string_lossy());
-    cmd.args(args)
+    let (program, mut wrapped_args) = resolve_command_for_spawn(cmd);
+    wrapped_args.extend_from_slice(args);
+    let mut cmd = no_window_command(&program);
+    cmd.args(&wrapped_args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .stdin(std::process::Stdio::null());

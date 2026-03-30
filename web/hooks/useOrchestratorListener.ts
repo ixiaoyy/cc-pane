@@ -17,6 +17,7 @@ import {
   useActivityBarStore,
   useFileBrowserStore,
   useEditorTabsStore,
+  useSettingsStore,
 } from "@/stores";
 import { isTauriReady } from "@/utils";
 
@@ -70,6 +71,7 @@ export function useOrchestratorListener() {
 
           const panesStore = usePanesStore.getState();
           const activePane = panesStore.activePane();
+          const defaultCliTool = useSettingsStore.getState().settings?.general.defaultCliTool ?? "codex";
 
           // 如果指定了 paneId 且有效，使用它；否则 fallback 到 activePane
           let paneId: string;
@@ -82,7 +84,7 @@ export function useOrchestratorListener() {
             paneId = activePane?.id ?? panesStore.rootPane.id;
           }
 
-          const resolvedCliTool = (rawCliTool || "claude") as CliTool;
+          const resolvedCliTool = (rawCliTool || defaultCliTool) as CliTool;
           panesStore.addTab(paneId, {
             projectId,
             projectPath,

@@ -6,10 +6,14 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { useWorkspacesStore } from "@/stores";
+import { isTauriReady } from "@/utils";
 import { todoService } from "./todoService";
 
 /** 获取应用当前工作目录 */
 async function getAppCwd(): Promise<string> {
+  if (!isTauriReady()) {
+    return "/";
+  }
   return invoke<string>("get_app_cwd");
 }
 

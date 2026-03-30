@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { FolderOpen, Play, RotateCcw, ChevronRight, Clock } from "lucide-react";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
+import { useSettingsStore } from "@/stores/useSettingsStore";
 import type { LaunchRecord } from "@/services";
 import type { OpenTerminalOptions } from "@/types";
 
@@ -42,6 +43,7 @@ export default function HomeRecentProjects({ records, onOpenTerminal }: HomeRece
   const { t } = useTranslation("home");
   const toggleView = useActivityBarStore((s) => s.toggleView);
   const setAppViewMode = useActivityBarStore((s) => s.setAppViewMode);
+  const defaultCliTool = useSettingsStore((s) => s.settings?.general.defaultCliTool ?? "codex");
   const formatRelativeTime = useFormatRelativeTime();
 
   const uniqueRecords = deduplicateRecords(records).slice(0, 8);
@@ -190,7 +192,7 @@ export default function HomeRecentProjects({ records, onOpenTerminal }: HomeRece
                       workspaceName: record.workspaceName,
                       providerId: record.providerId,
                       workspacePath: record.workspacePath,
-                      cliTool: "claude",
+                      cliTool: defaultCliTool,
                       resumeId: record.claudeSessionId,
                     })
                   }

@@ -1,7 +1,8 @@
 //! Codex CLI 适配器
 
 use crate::{
-    CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
+    resolve_command_for_spawn, CliAdapterContext, CliCommandResult, CliToolAdapter,
+    CliToolCapabilities, CliToolInfo,
 };
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
@@ -82,18 +83,19 @@ impl CodexAdapter {
 
         // 注册（已存在则覆盖，天然幂等）
         let url = format!("http://127.0.0.1:{}/mcp?token={}", port, token);
-        match crate::no_window_command(codex_cmd)
-            .args([
-                "mcp",
-                "add",
-                "ccpanes",
-                "--url",
-                &url,
-                "--bearer-token-env-var",
-                "CC_PANES_API_TOKEN",
-            ])
-            .output()
-        {
+        let codex_path = std::path::Path::new(codex_cmd);
+        let (program, mut spawn_args) = resolve_command_for_spawn(codex_path);
+        spawn_args.extend([
+            "mcp".to_string(),
+            "add".to_string(),
+            "ccpanes".to_string(),
+            "--url".to_string(),
+            url.clone(),
+            "--bearer-token-env-var".to_string(),
+            "CC_PANES_API_TOKEN".to_string(),
+        ]);
+
+        match crate::no_window_command(&program).args(&spawn_args).output() {
             Ok(output) if output.status.success() => {
                 info!(
                     session_id = %ctx.session_id,
@@ -149,7 +151,7 @@ impl CliToolAdapter for CodexAdapter {
             self.register_codex_mcp(ctx, &codex_cmd);
         }
 
-        let mut args = Vec::new();
+        let (command, mut args) = resolve_command_for_spawn(&path);
 
         // 默认使用 full-auto 模式
         args.push("--full-auto".to_string());
@@ -166,7 +168,7 @@ impl CliToolAdapter for CodexAdapter {
         }
 
         Ok(CliCommandResult {
-            command: codex_cmd,
+            command,
             args,
             env_remove: vec![],
             env_inject: HashMap::new(),

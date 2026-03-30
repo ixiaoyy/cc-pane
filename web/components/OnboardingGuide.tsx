@@ -27,7 +27,7 @@ export default function OnboardingGuide() {
   const [step, setStep] = useState<Step>("env-check");
   const [envInfo, setEnvInfo] = useState<EnvironmentInfo | null>(null);
   const [checking, setChecking] = useState(false);
-  const [cliChoice, setCliChoice] = useState<string>("claude");
+  const [cliChoice, setCliChoice] = useState<string>("codex");
 
   const selectedCliReady = envInfo?.cliTools.find((t) => t.id === cliChoice)?.installed ?? false;
   const envReady = envInfo?.node.installed && selectedCliReady;

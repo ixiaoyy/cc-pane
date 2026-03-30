@@ -363,7 +363,7 @@ function MainApp() {
     (opts: OpenTerminalOptions) => {
       const { path, workspaceName, providerId, workspacePath, resumeId, ssh, machineName } = opts;
       // 兼容：如果有 resumeId 但没有指定 cliTool，跟随全局默认设置
-      const defaultTool = useSettingsStore.getState().settings?.general.defaultCliTool ?? "claude";
+      const defaultTool = useSettingsStore.getState().settings?.general.defaultCliTool ?? "codex";
       const effectiveCliTool = opts.cliTool ?? (resumeId ? defaultTool : undefined);
       const launchClaude = effectiveCliTool !== undefined && effectiveCliTool !== "none";
       const projectId = `proj-${crypto.randomUUID()}`;
@@ -491,7 +491,7 @@ function MainApp() {
   // 监听 pendingLaunch（从 Settings Provider 启动）
   useEffect(() => {
     if (pendingLaunch) {
-      const defaultTool = useSettingsStore.getState().settings?.general.defaultCliTool ?? "claude";
+      const defaultTool = useSettingsStore.getState().settings?.general.defaultCliTool ?? "codex";
       handleOpenTerminal({
         path: pendingLaunch.path,
         workspaceName: pendingLaunch.workspaceName,

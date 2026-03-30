@@ -24,6 +24,12 @@ function pathName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+function parentPath(path: string): string {
+  const normalized = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  const idx = normalized.lastIndexOf("/");
+  return idx > 0 ? normalized.slice(0, idx) : normalized;
+}
+
 export default function ScanImportDialog({
   open,
   onOpenChange,
@@ -42,15 +48,12 @@ export default function ScanImportDialog({
     return count;
   }, [repos]);
 
-  // 初始化选择
+  // 初始化选择：默认仅勾选主仓库，worktree 交由用户按需选择
   useEffect(() => {
     if (open && repos.length > 0) {
       const paths = new Set<string>();
       for (const repo of repos) {
         paths.add(repo.mainPath);
-        for (const wt of repo.worktrees) {
-          paths.add(wt.path);
-        }
       }
       setSelectedPaths(paths);
       setExpandedRepos(new Set(repos.map((_, i) => i)));
@@ -195,30 +198,47 @@ export default function ScanImportDialog({
                     </Badge>
                   </div>
 
-                  {repo.worktrees.map((wt) => (
-                    <div
-                      key={wt.path}
-                      className="flex items-center gap-1.5 px-2 py-1 pl-7 rounded cursor-pointer transition-colors hover:bg-accent"
-                      onClick={() => togglePath(wt.path)}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={selectedPaths.has(wt.path)}
-                        readOnly
-                        className="cursor-pointer shrink-0"
-                        onClick={(e) => { e.stopPropagation(); togglePath(wt.path); }}
-                      />
-                      <FolderOpen size={12} className="shrink-0 opacity-70" style={{ color: "var(--app-accent)" }} />
-                      <span className="flex-1 text-xs truncate" style={{ color: "var(--app-text-primary)" }}>
-                        {pathName(wt.path)}
-                      </span>
-                      {wt.branch && (
-                        <Badge variant="outline" className="text-[9px] px-1 shrink-0">
-                          {wt.branch}
-                        </Badge>
-                      )}
-                    </div>
-                  ))}
+                  {repo.worktrees.map((wt) => {
+                    const wtName = pathName(wt.path);
+                    const sameNameAsMain = wtName === pathName(repo.mainPath);
+                    return (
+                      <div
+                        key={wt.path}
+                        className="flex items-center gap-1.5 px-2 py-1 pl-7 rounded cursor-pointer transition-colors hover:bg-accent"
+                        onClick={() => togglePath(wt.path)}
+                        title={wt.path}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedPaths.has(wt.path)}
+                          readOnly
+                          className="cursor-pointer shrink-0"
+                          onClick={(e) => { e.stopPropagation(); togglePath(wt.path); }}
+                        />
+                        <FolderOpen size={12} className="shrink-0 opacity-70" style={{ color: "var(--app-accent)" }} />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs truncate" style={{ color: "var(--app-text-primary)" }}>
+                              {wtName}
+                            </span>
+                            <Badge variant="secondary" className="text-[9px] px-1 shrink-0">
+                              worktree
+                            </Badge>
+                            {wt.branch && (
+                              <Badge variant="outline" className="text-[9px] px-1 shrink-0">
+                                {wt.branch}
+                              </Badge>
+                            )}
+                          </div>
+                          {sameNameAsMain && (
+                            <div className="text-[10px] truncate" style={{ color: "var(--app-text-tertiary)" }}>
+                              {parentPath(wt.path)}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

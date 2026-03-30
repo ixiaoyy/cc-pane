@@ -1,10 +1,12 @@
 //! Claude Code CLI 适配器
 
 use crate::{
-    CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
+    resolve_command_for_spawn, CliAdapterContext, CliCommandResult, CliToolAdapter,
+    CliToolCapabilities, CliToolInfo,
 };
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 pub struct ClaudeAdapter {
@@ -37,6 +39,56 @@ impl ClaudeAdapter {
                 ],
             },
         }
+    }
+
+    #[cfg(windows)]
+    fn find_git_bash() -> Option<PathBuf> {
+        let mut candidates = vec![
+            PathBuf::from(r"D:\Git\bin\bash.exe"),
+            PathBuf::from(r"D:\Git\usr\bin\bash.exe"),
+            PathBuf::from(r"C:\Program Files\Git\bin\bash.exe"),
+            PathBuf::from(r"C:\Program Files\Git\usr\bin\bash.exe"),
+        ];
+
+        if let Ok(path) = which::which("git") {
+            if let Some(root) = path.parent().and_then(Path::parent) {
+                candidates.insert(0, root.join("bin").join("bash.exe"));
+                candidates.insert(1, root.join("usr").join("bin").join("bash.exe"));
+            }
+        }
+
+        candidates.into_iter().find(|p| p.exists())
+    }
+
+    #[cfg(windows)]
+    fn windows_env_inject() -> HashMap<String, String> {
+        let mut env = HashMap::new();
+
+        if let Some(bash_path) = Self::find_git_bash() {
+            let bash_str = bash_path.to_string_lossy().into_owned();
+            env.insert("CLAUDE_CODE_GIT_BASH_PATH".to_string(), bash_str.clone());
+            env.insert("SHELL".to_string(), bash_str);
+
+            if let Some(git_root) = bash_path.parent().and_then(Path::parent) {
+                let git_bin = git_root.join("bin");
+                let git_usr_bin = git_root.join("usr").join("bin");
+                let mut segments = Vec::new();
+                if git_bin.exists() {
+                    segments.push(git_bin.to_string_lossy().into_owned());
+                }
+                if git_usr_bin.exists() {
+                    segments.push(git_usr_bin.to_string_lossy().into_owned());
+                }
+                if let Ok(current_path) = std::env::var("PATH") {
+                    segments.push(current_path);
+                }
+                if !segments.is_empty() {
+                    env.insert("PATH".to_string(), segments.join(";"));
+                }
+            }
+        }
+
+        env
     }
 
     /// 生成 MCP 配置文件，返回路径
@@ -138,7 +190,7 @@ impl CliToolAdapter for ClaudeAdapter {
 
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
         let path = which::which("claude").map_err(|_| anyhow!("claude CLI not found in PATH"))?;
-        let mut args = Vec::new();
+        let (command, mut args) = resolve_command_for_spawn(&path);
 
         // Resume
         if let Some(ref rid) = ctx.resume_id {
@@ -184,11 +236,16 @@ impl CliToolAdapter for ClaudeAdapter {
             args.push(prompt.clone());
         }
 
+        #[cfg(windows)]
+        let env_inject = Self::windows_env_inject();
+        #[cfg(not(windows))]
+        let env_inject = HashMap::new();
+
         Ok(CliCommandResult {
-            command: path.to_string_lossy().into_owned(),
+            command,
             args,
             env_remove: vec!["CLAUDECODE".to_string()],
-            env_inject: HashMap::new(),
+            env_inject,
         })
     }
 }

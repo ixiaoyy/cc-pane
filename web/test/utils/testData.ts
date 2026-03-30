@@ -114,7 +114,7 @@ export function createTestSettings(overrides?: Partial<AppSettings>): AppSetting
       dataDir: null,
       searchScope: "Workspace",
       onboardingCompleted: false,
-      defaultCliTool: "claude",
+      defaultCliTool: "codex",
     },
     notification: {
       enabled: true,

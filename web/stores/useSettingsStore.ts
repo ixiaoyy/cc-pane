@@ -89,7 +89,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
       dataDir: null,
       searchScope: "Workspace",
       onboardingCompleted: false,
-      defaultCliTool: "claude",
+      defaultCliTool: "codex",
     },
     notification: {
       enabled: true,

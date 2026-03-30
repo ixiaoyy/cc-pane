@@ -141,7 +141,7 @@ export default function GeneralSection({ value, onChange }: GeneralSectionProps)
           {t("defaultCliToolDesc")}
         </p>
         <select
-          value={value.defaultCliTool ?? "claude"}
+          value={value.defaultCliTool ?? "codex"}
           onChange={(e) => update("defaultCliTool", e.target.value)}
           className="h-9 px-2 rounded-md text-[13px] outline-none w-40"
           style={{

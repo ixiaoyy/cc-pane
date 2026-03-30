@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { Terminal } from "lucide-react";
-import { useTerminalStatusStore, usePanesStore } from "@/stores";
+import { useTerminalStatusStore, usePanesStore, useSettingsStore } from "@/stores";
 import { historyService, type LaunchRecord } from "@/services";
 import RecentLaunches from "@/components/sidebar/RecentLaunches";
 import { handleErrorSilent } from "@/utils";
@@ -20,6 +20,7 @@ interface SessionsViewProps {
 export default function SessionsView({ onOpenTerminal }: SessionsViewProps) {
   const statusMap = useTerminalStatusStore((s) => s.statusMap);
   const rootPane = usePanesStore((s) => s.rootPane);
+  const defaultCliTool = useSettingsStore((s) => s.settings?.general.defaultCliTool ?? "codex");
 
   const [launchHistory, setLaunchHistory] = useState<LaunchRecord[]>([]);
 
@@ -119,7 +120,7 @@ export default function SessionsView({ onOpenTerminal }: SessionsViewProps) {
             launchHistory={launchHistory}
             onOpenTerminal={(path: string, resumeId?: string, workspacePath?: string, launchCwd?: string, workspaceName?: string, providerId?: string) => {
               const effectiveCwd = launchCwd ?? workspacePath;
-              onOpenTerminal({ path, workspaceName, providerId, workspacePath: effectiveCwd, cliTool: "claude", resumeId });
+              onOpenTerminal({ path, workspaceName, providerId, workspacePath: effectiveCwd, cliTool: defaultCliTool, resumeId });
             }}
             onClearHistory={clearHistory}
             onDeleteRecord={deleteRecord}

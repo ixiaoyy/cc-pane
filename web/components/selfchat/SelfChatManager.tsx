@@ -6,13 +6,14 @@ import type { TerminalViewHandle } from "@/components/panes";
 import SelfChatContextBar from "./SelfChatContextBar";
 import { useSelfChatStore, useSettingsStore, usePanesStore } from "@/stores";
 import { selfChatService, terminalService } from "@/services";
+import { isTauriReady } from "@/utils";
 
 const LOG_PREFIX = "[SelfChat]";
 
 export default function SelfChatManager() {
   const { t } = useTranslation("common");
 
-  const defaultCliTool = useSettingsStore((s) => s.settings?.general.defaultCliTool ?? "claude");
+  const defaultCliTool = useSettingsStore((s) => s.settings?.general.defaultCliTool ?? "codex");
   // 从当前活跃 Tab 继承 providerId（SelfChat 无自身 provider 配置）
   const activeProviderId = usePanesStore((s) => {
     const pane = s.rootPane;
@@ -35,6 +36,10 @@ export default function SelfChatManager() {
   // 自动启动：进入 selfchat 模式时先收集上下文，再启动会话
   useEffect(() => {
     if (activeSession || autoStartedRef.current) return;
+    if (!isTauriReady()) {
+      console.info(`${LOG_PREFIX} Skipping auto-start outside Tauri runtime`);
+      return;
+    }
     autoStartedRef.current = true;
 
     const onboarding = useSelfChatStore.getState().isOnboarding;
@@ -150,7 +155,7 @@ export default function SelfChatManager() {
             sessionId={activeSession.ptySessionId}
             projectPath={activeSession.appCwd}
             isActive={true}
-            launchClaude={true}
+            launchClaude={defaultCliTool === "claude"}
             cliTool={defaultCliTool}
             providerId={activeProviderId}
             skipMcp={false}
@@ -158,6 +163,19 @@ export default function SelfChatManager() {
             onSessionCreated={handleSessionCreated}
             onSessionExited={handleSessionExited}
           />
+        </div>
+      </div>
+    );
+  }
+
+  // 浏览器模式下不尝试启动 Tauri 终端
+  if (!isTauriReady()) {
+    return (
+      <div className="flex-1 flex items-center justify-center">
+        <div className="text-center space-y-3 max-w-md px-6">
+          <p className="text-sm text-muted-foreground">
+            SelfChat 需要在 Tauri 桌面环境中运行；当前浏览器预览模式下已跳过终端初始化。
+          </p>
         </div>
       </div>
     );
