@@ -33,9 +33,11 @@ use commands::{
     copy_skill,
     create_auto_label,
     create_popup_terminal_window,
+    generate_change_report,
     // Spec 命令
     create_spec,
     create_terminal_session,
+    get_active_spec_summary,
     // Todo 命令
     create_todo,
     create_workspace,
@@ -166,6 +168,7 @@ use commands::{
     migrate_data_dir,
     minimize_window,
     open_path_in_explorer,
+    install_cli_tool,
     prepare_session_context,
     // Local History - 标签
     put_label,
@@ -229,8 +232,8 @@ use commands::{
 };
 use repository::{Database, HistoryRepository, ProjectRepository, SpecRepository, TodoRepository};
 use services::{
-    FileSearchIndex, FileSystemService, HistoryService, HooksService, JournalService,
-    LaunchHistoryService, McpConfigService, MemoryService, NotificationService,
+    ChangeReportService, FileSearchIndex, FileSystemService, HistoryService, HooksService,
+    JournalService, LaunchHistoryService, McpConfigService, MemoryService, NotificationService,
     OrchestratorService, PlanService, ProcessMonitorService, ProjectService, ProviderService,
     ScreenshotService, SettingsService, SkillService, SpecService, SshMachineService,
     TerminalService, TodoService, WorkspaceService, WorktreeService,
@@ -244,7 +247,7 @@ use tracing::{debug, error, info, warn};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager, WindowEvent,
+    Manager, WindowEvent,
 };
 
 /// macOS: 强制将 WKWebView 设为 NSWindow 的 firstResponder
@@ -800,6 +803,10 @@ pub fn run() {
     let mcp_config_service = Arc::new(McpConfigService::new());
     let skill_service = Arc::new(SkillService::new());
     let plan_service = Arc::new(PlanService::new());
+    let change_report_service = Arc::new(ChangeReportService::new(
+        spec_service.clone(),
+        plan_service.clone(),
+    ));
     let search_index = Arc::new(FileSearchIndex::new());
     let filesystem_service = Arc::new(FileSystemService::new(search_index.clone()));
     let cli_registry = {
@@ -879,6 +886,7 @@ pub fn run() {
         .manage(mcp_config_service)
         .manage(skill_service)
         .manage(plan_service)
+        .manage(change_report_service)
         .manage(filesystem_service)
         .manage(memory_service)
         .manage(ssh_machine_service)
@@ -1339,6 +1347,7 @@ pub fn run() {
             remove_provider,
             set_default_provider,
             read_config_dir_info,
+            install_cli_tool,
             open_path_in_explorer,
             // Todo 命令
             create_todo,
@@ -1360,6 +1369,7 @@ pub fn run() {
             create_spec,
             list_specs,
             get_spec_content,
+            get_active_spec_summary,
             save_spec_content,
             update_spec,
             delete_spec,
@@ -1380,6 +1390,8 @@ pub fn run() {
             list_plans,
             get_plan_content,
             delete_plan,
+            // Change Report 命令
+            generate_change_report,
             // FileSystem 命令
             fs_list_directory,
             fs_read_file,

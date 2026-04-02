@@ -1,4 +1,4 @@
-import { Copy, Play, FolderOpen, Trash2 } from "lucide-react";
+import { Copy, FolderOpen, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { formatFullTime } from "@/utils";
@@ -8,12 +8,11 @@ import { toast } from "sonner";
 
 interface ResumeDetailPopoverProps {
   record: LaunchRecord;
-  onResume: (path: string, resumeId: string, workspacePath?: string, launchCwd?: string, workspaceName?: string, providerId?: string) => void;
   onDelete: (id: number) => void;
   children: React.ReactNode;
 }
 
-export default function ResumeDetailPopover({ record, onResume, onDelete, children }: ResumeDetailPopoverProps) {
+export default function ResumeDetailPopover({ record, onDelete, children }: ResumeDetailPopoverProps) {
   const { t } = useTranslation("sidebar");
 
   const sessionId = record.claudeSessionId ?? "";
@@ -26,13 +25,6 @@ export default function ResumeDetailPopover({ record, onResume, onDelete, childr
       toast.success(t("copySessionId"));
     } catch {
       // fallback
-    }
-  };
-
-  const handleResume = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (record.claudeSessionId) {
-      onResume(record.projectPath, record.claudeSessionId, record.workspacePath, record.launchCwd, record.workspaceName, record.providerId);
     }
   };
 
@@ -107,13 +99,6 @@ export default function ResumeDetailPopover({ record, onResume, onDelete, childr
 
           {/* 操作按钮 */}
           <div className="flex gap-2 pt-1">
-            <button
-              onClick={handleResume}
-              className="flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium bg-green-600 text-white hover:bg-green-700 transition-colors"
-            >
-              <Play className="w-3 h-3" />
-              {t("resumeButton")}
-            </button>
             <button
               onClick={handleOpenFolder}
               className="flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium transition-colors text-[var(--app-text-secondary)]"

@@ -39,6 +39,7 @@ interface TerminalViewProps {
   resumeId?: string;
   skipMcp?: boolean;
   appendSystemPrompt?: string;
+  initialPrompt?: string;
   ssh?: SshConnectionInfo;
   onSessionCreated: (sessionId: string) => void;
   onSessionExited?: (exitCode: number) => void;
@@ -306,6 +307,7 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
             }
             return;
           }
+
           const sessionId = currentSessionIdRef.current;
           if (sessionId) {
             terminalService.write(sessionId, data);
@@ -406,6 +408,7 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
                 resumeId: effectiveResumeId,
                 skipMcp: props.skipMcp,
                 appendSystemPrompt: props.appendSystemPrompt,
+                initialPrompt: props.initialPrompt,
                 ssh: props.ssh,
               });
               console.info(`[TerminalView] Session created: ${sessionId}`);

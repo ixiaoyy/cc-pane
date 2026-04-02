@@ -97,25 +97,16 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
 
   addProject: async (workspaceName, path) => {
     const project = await workspaceService.addWorkspaceProject(workspaceName, path);
-    set((state) => ({
-      workspaces: state.workspaces.map((ws) =>
-        ws.name === workspaceName
-          ? { ...ws, projects: [...ws.projects, project] }
-          : ws
-      ),
-    }));
+    // 直接 load() 全量刷新，避免与文件系统 watcher 触发的 load() 产生竞态，
+    // 导致同一个项目在 store 中出现两次。
+    await get().load();
     return project;
   },
 
   addSshProject: async (workspaceName, sshInfo) => {
     const project = await workspaceService.addSshProject(workspaceName, sshInfo);
-    set((state) => ({
-      workspaces: state.workspaces.map((ws) =>
-        ws.name === workspaceName
-          ? { ...ws, projects: [...ws.projects, project] }
-          : ws
-      ),
-    }));
+    // 直接 load() 全量刷新，避免与文件系统 watcher 产生竞态。
+    await get().load();
     return project;
   },
 

@@ -9,7 +9,12 @@ interface SelfChatState {
   /** 当前 SelfChat 会话是否为 onboarding 模式 */
   isOnboarding: boolean;
 
-  startSession: (appCwd: string, systemPrompt: string | null) => string;
+  startSession: (
+    appCwd: string,
+    systemPrompt: string | null,
+    startupCommand?: string | null,
+    activeSpec?: SelfChatSession["activeSpec"]
+  ) => string;
   updatePtySessionId: (id: string, ptySessionId: string) => void;
   setStatus: (id: string, status: SelfChatStatus) => void;
   endSession: (id: string) => void;
@@ -20,7 +25,7 @@ export const useSelfChatStore = create<SelfChatState>((set, get) => ({
   activeSession: null,
   isOnboarding: false,
 
-  startSession: (appCwd, systemPrompt) => {
+  startSession: (appCwd, systemPrompt, startupCommand = null, activeSpec = null) => {
     const id = crypto.randomUUID();
     const session: SelfChatSession = {
       id,
@@ -28,6 +33,8 @@ export const useSelfChatStore = create<SelfChatState>((set, get) => ({
       ptySessionId: null,
       status: "initializing",
       systemPrompt,
+      startupCommand,
+      activeSpec,
     };
     set({ activeSession: session });
     return id;

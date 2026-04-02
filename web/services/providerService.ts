@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Provider, ConfigDirInfo } from "@/types/provider";
+import type { Provider, ConfigDirInfo, CliInstallResult } from "@/types/provider";
 
 export const providerService = {
   async listProviders(): Promise<Provider[]> {
@@ -36,5 +36,9 @@ export const providerService = {
 
   async openPathInExplorer(path: string): Promise<void> {
     return invoke("open_path_in_explorer", { path });
+  },
+
+  async installCliTool(toolId: string): Promise<CliInstallResult> {
+    return invoke<CliInstallResult>("install_cli_tool", { toolId });
   },
 };

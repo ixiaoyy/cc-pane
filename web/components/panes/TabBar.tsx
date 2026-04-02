@@ -201,7 +201,14 @@ function SortableTab({
             onClick={() => onSelect(tab.id)}
             onDoubleClick={() => onFullscreen(tab.id)}
           >
-            <StatusIndicator status={getStatus(tab.sessionId ?? null)} size={d.statusSize} />
+            <StatusIndicator
+              status={tab.launchState === "failed"
+                ? "exited"
+                : tab.launchState === "launching"
+                  ? "active"
+                  : getStatus(tab.sessionId ?? null)}
+              size={d.statusSize}
+            />
             {tab.pinned && (
               <Pin size={d.pinSize} className="shrink-0 opacity-60 rotate-45" style={{ color: "var(--app-accent)" }} onDoubleClick={(e) => e.stopPropagation()} />
             )}
@@ -226,12 +233,15 @@ function SortableTab({
             ) : (
               <span
                 className={`${d.titleMaxW} truncate`}
+                title={tab.launchState === "failed" && tab.launchError
+                  ? `${tab.title} · ${tab.launchError}`
+                  : tab.title}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
                   startRename(tab);
                 }}
               >
-                {tab.title}
+                {tab.launchState === "failed" ? `⚠ ${tab.title}` : tab.title}
               </span>
             )}
             {!tab.pinned && (

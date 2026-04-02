@@ -17,6 +17,7 @@ use crate::services::{
     LaunchHistoryService, ProjectService, ProviderService, SkillService, SpecService,
     TerminalService, TodoService, WorkspaceService,
 };
+use cc_panes_core::services::terminal_service::SessionStatus;
 use crate::utils::AppPaths;
 use anyhow::Result;
 use axum::{
@@ -68,6 +69,37 @@ pub struct LaunchTaskResponse {
     pub task_id: String,
     pub session_id: String,
     pub status: String,
+}
+
+/// 批量启动子任务请求
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchTaskBatchItem {
+    pub project_path: String,
+    pub prompt: Option<String>,
+    pub provider_id: Option<String>,
+    pub workspace_name: Option<String>,
+    pub workspace_path: Option<String>,
+    pub title: Option<String>,
+    pub resume_id: Option<String>,
+    pub pane_id: Option<String>,
+    pub cli_tool: Option<String>,
+}
+
+/// 批量启动任务请求
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchTasksRequest {
+    pub tasks: Vec<LaunchTaskBatchItem>,
+}
+
+/// 批量启动任务响应
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchTasksResponse {
+    pub mode: String,
+    pub workspace_count: usize,
+    pub results: Vec<LaunchTaskResponse>,
 }
 
 /// 项目信息
@@ -391,6 +423,7 @@ fn build_router(state: AppState) -> Router {
     // M2: MCP 路由通过 auth middleware 校验 Bearer token
     Router::new()
         .route("/api/launch-task", post(handle_launch_task))
+        .route("/api/launch-tasks", post(handle_launch_tasks))
         .route("/api/projects", get(handle_list_projects))
         .route("/api/task-status/{task_id}", get(handle_task_status))
         .route("/api/sessions", get(handle_list_sessions))
@@ -469,6 +502,41 @@ struct McpLaunchTaskParams {
     /// CLI 工具类型：`"claude"` | `"codex"`，默认 `"claude"`
     #[serde(rename = "cliTool")]
     cli_tool: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpLaunchTaskBatchItem {
+    /// 项目路径（必须是已注册的项目）
+    #[serde(rename = "projectPath")]
+    project_path: String,
+    /// 要注入的 prompt（任务描述）。resume 时可不传。
+    prompt: Option<String>,
+    /// 可选的 Provider ID
+    #[serde(rename = "providerId")]
+    provider_id: Option<String>,
+    /// 自定义标签名
+    title: Option<String>,
+    /// 工作空间名称（自动解析 workspace_path 和 provider）
+    #[serde(rename = "workspaceName")]
+    workspace_name: Option<String>,
+    /// 恢复指定会话 ID
+    #[serde(rename = "resumeId")]
+    resume_id: Option<String>,
+    /// 指定目标面板 ID
+    #[serde(rename = "paneId")]
+    pane_id: Option<String>,
+    /// CLI 工具类型：`"claude"` | `"codex"`
+    #[serde(rename = "cliTool")]
+    cli_tool: Option<String>,
+    /// 显式指定工作空间路径（可选）
+    #[serde(rename = "workspacePath")]
+    workspace_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpLaunchTasksParams {
+    /// 要批量启动的任务列表
+    tasks: Vec<McpLaunchTaskBatchItem>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -620,6 +688,9 @@ struct McpGetSessionStatusParams {
     /// 终端会话 ID
     #[serde(rename = "sessionId")]
     session_id: String,
+    /// 当 session 不存在时，是否返回可恢复建议（默认 true）
+    #[serde(rename = "includeRecoveryHint")]
+    include_recovery_hint: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -701,127 +772,35 @@ impl McpToolHandler {
     /// 恢复会话：传 resumeId（必需），会以 `claude --resume <id>` 启动，不注入 prompt。
     #[tool]
     async fn launch_task(&self, Parameters(params): Parameters<McpLaunchTaskParams>) -> String {
-        let is_resume = params.resume_id.is_some();
-        let prompt_len = params.prompt.as_ref().map(|p| p.len()).unwrap_or(0);
-        info!(project = %params.project_path, prompt_len, is_resume, "mcp::launch_task");
-
-        // 参数校验：prompt 和 resumeId 互斥，必须且只能提供其一
-        if params.prompt.is_some() && params.resume_id.is_some() {
-            return "错误: prompt 和 resumeId 互斥，不能同时提供".to_string();
-        }
-        if params.prompt.is_none() && params.resume_id.is_none() {
-            return "错误: 必须提供 prompt 或 resumeId 其中之一".to_string();
-        }
-
-        // 白名单校验（DB 项目 + 工作空间项目）
-        if !is_project_registered(&self.state, &params.project_path) {
-            return format!("错误: 项目路径 '{}' 未注册", params.project_path);
-        }
-
-        // 工作空间解析：workspace_name → workspace_path + provider_id
-        let mut ws_name: Option<String> = params.workspace_name.clone();
-        let mut ws_path: Option<String> = None;
-        let mut provider_id = params.provider_id.clone();
-
-        if let Some(ref name) = ws_name {
-            match self.state.workspace_service.get_workspace(name) {
-                Ok(ws) => {
-                    ws_path = ws.path.clone();
-                    if provider_id.is_none() {
-                        provider_id = ws.provider_id.clone();
-                    }
-                    debug!(workspace = %name, path = ?ws_path, provider = ?provider_id, "mcp::launch_task resolved workspace");
-                }
-                Err(e) => {
-                    warn!(workspace = %name, err = %e, "mcp::launch_task workspace not found, ignoring");
-                    ws_name = None;
-                }
-            }
-        }
-
-        let task_id = uuid::Uuid::new_v4().to_string();
-        let project_id = format!("orch-{}", uuid::Uuid::new_v4());
-
-        // 解析 CLI 工具类型
-        let cli_tool = match params.cli_tool.as_deref() {
-            Some("codex") => CliTool::Codex,
-            _ => CliTool::Claude, // 默认 Claude
+        let request = LaunchTaskBatchItem {
+            project_path: params.project_path,
+            prompt: params.prompt,
+            provider_id: params.provider_id,
+            workspace_name: params.workspace_name,
+            workspace_path: None,
+            title: params.title,
+            resume_id: params.resume_id,
+            pane_id: params.pane_id,
+            cli_tool: params.cli_tool,
         };
 
-        // 非 resume 时通过 CLI 位置参数注入 prompt（避免 PTY stdin 时序问题）
-        // 安全网：长 prompt 自动外部化为文件，避免终端黑屏
-        let initial_prompt_owned = if !is_resume {
-            params
-                .prompt
-                .map(|p| externalize_long_prompt(&params.project_path, &task_id, p))
-        } else {
-            None
-        };
-        let initial_prompt = initial_prompt_owned.as_deref();
+        match launch_task_internal(&self.state, request, "mcp::launch_task") {
+            Ok(response) => serde_json::json!(response).to_string(),
+            Err(LaunchTaskError::BadRequest(msg)) | Err(LaunchTaskError::Internal(msg)) => msg,
+        }
+    }
 
-        // 创建 PTY 会话（resume 时传 resume_id）
-        let session_id = match self.state.terminal_service.create_session(
-            &params.project_path,
-            120,
-            30,
-            ws_name.as_deref(),
-            provider_id.as_deref(),
-            ws_path.as_deref(),
-            cli_tool,
-            params.resume_id.as_deref(),
-            false,
-            None,
-            initial_prompt,
-            None,
+    /// 批量启动多个任务；若命中多个不同工作空间，则按 parallel 模式返回并逐项拉起独立会话。
+    #[tool]
+    async fn launch_tasks(&self, Parameters(params): Parameters<McpLaunchTasksParams>) -> String {
+        match launch_tasks_internal(
+            &self.state,
+            params.tasks.into_iter().map(LaunchTaskBatchItem::from).collect(),
+            "mcp::launch_tasks",
         ) {
-            Ok(sid) => sid,
-            Err(e) => {
-                error!(err = %e, "mcp::launch_task failed to create session");
-                return format!("错误: 创建会话失败: {}", e);
-            }
-        };
-
-        // 记录任务状态 + 清理旧任务
-        {
-            let mut tasks = self.state.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            cleanup_stale_tasks(&mut tasks);
-            tasks.insert(
-                task_id.clone(),
-                TaskStatus {
-                    task_id: task_id.clone(),
-                    session_id: session_id.clone(),
-                    status: "launching".to_string(),
-                    error: None,
-                    created_at: std::time::Instant::now(),
-                },
-            );
+            Ok(response) => serde_json::json!(response).to_string(),
+            Err(LaunchTaskError::BadRequest(msg)) | Err(LaunchTaskError::Internal(msg)) => msg,
         }
-
-        // 通知前端
-        let event = OrchestratorLaunchEvent {
-            task_id: task_id.clone(),
-            session_id: session_id.clone(),
-            project_path: params.project_path.clone(),
-            project_id,
-            workspace_name: ws_name,
-            provider_id,
-            workspace_path: ws_path,
-            title: params.title.clone(),
-            resume_id: params.resume_id.clone(),
-            pane_id: params.pane_id.clone(),
-            cli_tool: params.cli_tool.clone(),
-        };
-        let _ = self
-            .state
-            .app_handle
-            .emit("orchestrator-launch-task", &event);
-
-        serde_json::json!({
-            "taskId": task_id,
-            "sessionId": session_id,
-            "status": "launching"
-        })
-        .to_string()
     }
 
     /// 列出所有已注册的项目（DB 项目 + 工作空间项目）
@@ -881,15 +860,19 @@ impl McpToolHandler {
         Parameters(params): Parameters<McpGetTaskStatusParams>,
     ) -> String {
         debug!(task_id = %params.task_id, "mcp::get_task_status");
-        let tasks = self.state.tasks.lock().unwrap_or_else(|e| e.into_inner());
-        match tasks.get(&params.task_id) {
-            Some(status) => serde_json::json!({
-                "taskId": status.task_id,
-                "sessionId": status.session_id,
-                "status": status.status,
-                "error": status.error,
-            })
-            .to_string(),
+        let mut tasks = self.state.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        cleanup_stale_tasks(&mut tasks);
+        match tasks.get_mut(&params.task_id) {
+            Some(status) => {
+                refresh_task_status(&self.state, status);
+                serde_json::json!({
+                    "taskId": status.task_id,
+                    "sessionId": status.session_id,
+                    "status": status.status,
+                    "error": status.error,
+                })
+                .to_string()
+            }
             None => {
                 format!("错误: 任务 '{}' 不存在", params.task_id)
             }
@@ -1352,15 +1335,27 @@ impl McpToolHandler {
         Parameters(params): Parameters<McpGetSessionStatusParams>,
     ) -> String {
         debug!(session_id = %params.session_id, "mcp::get_session_status");
+        let include_recovery_hint = params.include_recovery_hint.unwrap_or(true);
         match self.state.terminal_service.get_all_status() {
             Ok(statuses) => match statuses.iter().find(|s| s.session_id == params.session_id) {
                 Some(status) => serde_json::json!({
                     "sessionId": status.session_id,
                     "status": status.status,
                     "lastOutputAt": status.last_output_at,
+                    "exists": true,
                 })
                 .to_string(),
-                None => format!("错误: 会话 '{}' 不存在", params.session_id),
+                None => serde_json::json!({
+                    "sessionId": params.session_id,
+                    "exists": false,
+                    "error": "SESSION_NOT_FOUND",
+                    "message": if include_recovery_hint {
+                        "会话不存在。请先调用 list_sessions 确认活跃会话；若这是历史任务，请改用 list_launch_history 或 list_claude_sessions 查找可恢复会话，再使用 resumeId 恢复，而不要重复轮询这个失效 session。"
+                    } else {
+                        "会话不存在。"
+                    },
+                })
+                .to_string(),
             },
             Err(e) => format!("错误: 获取会话状态失败: {}", e),
         }
@@ -1548,6 +1543,236 @@ fn normalize_path(p: &str) -> String {
 }
 
 /// 检查项目路径是否在已注册列表中（DB 项目 + 工作空间项目）
+#[derive(Debug)]
+enum LaunchTaskError {
+    BadRequest(String),
+    Internal(String),
+}
+
+impl From<McpLaunchTaskBatchItem> for LaunchTaskBatchItem {
+    fn from(value: McpLaunchTaskBatchItem) -> Self {
+        Self {
+            project_path: value.project_path,
+            prompt: value.prompt,
+            provider_id: value.provider_id,
+            workspace_name: value.workspace_name,
+            workspace_path: value.workspace_path,
+            title: value.title,
+            resume_id: value.resume_id,
+            pane_id: value.pane_id,
+            cli_tool: value.cli_tool,
+        }
+    }
+}
+
+fn normalize_workspace_key(task: &LaunchTaskBatchItem) -> String {
+    if let Some(path) = task.workspace_path.as_deref() {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return format!("path:{}", normalize_path(trimmed));
+        }
+    }
+
+    if let Some(name) = task.workspace_name.as_deref() {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            return format!("name:{}", trimmed.to_lowercase());
+        }
+    }
+
+    format!("project:{}", normalize_path(&task.project_path))
+}
+
+fn detect_launch_mode(tasks: &[LaunchTaskBatchItem]) -> (String, usize) {
+    let mut keys: Vec<String> = Vec::new();
+    for task in tasks {
+        let key = normalize_workspace_key(task);
+        if !keys.iter().any(|existing| existing == &key) {
+            keys.push(key);
+        }
+    }
+
+    let workspace_count = keys.len();
+    let mode = if workspace_count > 1 {
+        "parallel"
+    } else {
+        "serial"
+    };
+
+    (mode.to_string(), workspace_count)
+}
+
+fn resolve_workspace_binding(
+    state: &AppState,
+    workspace_name: Option<String>,
+    workspace_path: Option<String>,
+    provider_id: Option<String>,
+    log_target: &str,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let mut ws_name = workspace_name;
+    let mut ws_path = workspace_path;
+    let mut resolved_provider_id = provider_id;
+
+    if let Some(ref name) = ws_name {
+        match state.workspace_service.get_workspace(name) {
+            Ok(ws) => {
+                if ws_path.is_none() {
+                    ws_path = ws.path.clone();
+                }
+                if resolved_provider_id.is_none() {
+                    resolved_provider_id = ws.provider_id.clone();
+                }
+                debug!(target = log_target, workspace = %name, path = ?ws_path, provider = ?resolved_provider_id, "launch task resolved workspace");
+            }
+            Err(e) => {
+                warn!(target = log_target, workspace = %name, err = %e, "launch task workspace not found, ignoring workspace binding");
+                ws_name = None;
+            }
+        }
+    }
+
+    (ws_name, ws_path, resolved_provider_id)
+}
+
+fn parse_cli_tool(cli_tool: Option<&str>) -> CliTool {
+    match cli_tool {
+        Some("codex") => CliTool::Codex,
+        _ => CliTool::Claude,
+    }
+}
+
+fn launch_task_internal(
+    state: &AppState,
+    req: LaunchTaskBatchItem,
+    log_target: &str,
+) -> Result<LaunchTaskResponse, LaunchTaskError> {
+    let is_resume = req.resume_id.is_some();
+    let prompt_len = req.prompt.as_ref().map(|p| p.len()).unwrap_or(0);
+    info!(target = log_target, project = %req.project_path, prompt_len, is_resume, "launch task request");
+
+    if req.prompt.is_some() && req.resume_id.is_some() {
+        return Err(LaunchTaskError::BadRequest(
+            "Cannot provide both 'prompt' and 'resumeId'".to_string(),
+        ));
+    }
+    if req.prompt.is_none() && req.resume_id.is_none() {
+        return Err(LaunchTaskError::BadRequest(
+            "Must provide either 'prompt' or 'resumeId'".to_string(),
+        ));
+    }
+
+    if !is_project_registered(state, &req.project_path) {
+        return Err(LaunchTaskError::BadRequest(format!(
+            "Project path '{}' is not registered",
+            req.project_path
+        )));
+    }
+
+    let (workspace_name, workspace_path, provider_id) = resolve_workspace_binding(
+        state,
+        req.workspace_name.clone(),
+        req.workspace_path.clone(),
+        req.provider_id.clone(),
+        log_target,
+    );
+
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let project_id = format!("orch-{}", uuid::Uuid::new_v4());
+    let cli_tool = parse_cli_tool(req.cli_tool.as_deref());
+
+    let initial_prompt_owned = if !is_resume {
+        req.prompt
+            .clone()
+            .map(|p| externalize_long_prompt(&req.project_path, &task_id, p))
+    } else {
+        None
+    };
+    let initial_prompt = initial_prompt_owned.as_deref();
+
+    let session_id = state
+        .terminal_service
+        .create_session(
+            &req.project_path,
+            120,
+            30,
+            workspace_name.as_deref(),
+            provider_id.as_deref(),
+            workspace_path.as_deref(),
+            cli_tool,
+            req.resume_id.as_deref(),
+            false,
+            None,
+            initial_prompt,
+            None,
+        )
+        .map_err(|e| {
+            error!(target = log_target, project = %req.project_path, err = %e, "failed to create session");
+            LaunchTaskError::Internal(format!("Failed to create session: {}", e))
+        })?;
+
+    {
+        let mut tasks = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        cleanup_stale_tasks(&mut tasks);
+        tasks.insert(
+            task_id.clone(),
+            TaskStatus {
+                task_id: task_id.clone(),
+                session_id: session_id.clone(),
+                status: "launching".to_string(),
+                error: None,
+                created_at: std::time::Instant::now(),
+            },
+        );
+    }
+
+    let event = OrchestratorLaunchEvent {
+        task_id: task_id.clone(),
+        session_id: session_id.clone(),
+        project_path: req.project_path,
+        project_id,
+        workspace_name,
+        provider_id,
+        workspace_path,
+        title: req.title,
+        resume_id: req.resume_id,
+        pane_id: req.pane_id,
+        cli_tool: req.cli_tool,
+    };
+    let _ = state.app_handle.emit("orchestrator-launch-task", &event);
+
+    Ok(LaunchTaskResponse {
+        task_id,
+        session_id,
+        status: "launching".to_string(),
+    })
+}
+
+fn launch_tasks_internal(
+    state: &AppState,
+    tasks: Vec<LaunchTaskBatchItem>,
+    log_target: &str,
+) -> Result<LaunchTasksResponse, LaunchTaskError> {
+    if tasks.is_empty() {
+        return Err(LaunchTaskError::BadRequest(
+            "Must provide at least one task".to_string(),
+        ));
+    }
+
+    let (mode, workspace_count) = detect_launch_mode(&tasks);
+    info!(target = log_target, task_count = tasks.len(), workspace_count, mode = %mode, "launch tasks batch");
+
+    let mut results = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        results.push(launch_task_internal(state, task, log_target)?);
+    }
+
+    Ok(LaunchTasksResponse {
+        mode,
+        workspace_count,
+        results,
+    })
+}
+
 fn is_project_registered(state: &AppState, path: &str) -> bool {
     let normalized = normalize_path(path);
 
@@ -1618,10 +1843,6 @@ async fn handle_launch_task(
     State(state): State<AppState>,
     Json(req): Json<LaunchTaskRequest>,
 ) -> impl IntoResponse {
-    let is_resume = req.resume_id.is_some();
-    let prompt_len = req.prompt.as_ref().map(|p| p.len()).unwrap_or(0);
-    info!(project = %req.project_path, prompt_len, is_resume, "REST::launch_task");
-
     if !verify_token(&headers, &state.token) {
         warn!("REST::launch_task unauthorized");
         return (
@@ -1642,119 +1863,69 @@ async fn handle_launch_task(
         );
     }
 
-    // 参数校验：prompt 和 resumeId 互斥，必须且只能提供其一
-    if req.prompt.is_some() && req.resume_id.is_some() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!(ApiError {
-                error: "Cannot provide both 'prompt' and 'resumeId'".to_string()
-            })),
-        );
-    }
-    if req.prompt.is_none() && req.resume_id.is_none() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!(ApiError {
-                error: "Must provide either 'prompt' or 'resumeId'".to_string()
-            })),
-        );
-    }
-
-    // 白名单校验（DB 项目 + 工作空间项目）
-    if !is_project_registered(&state, &req.project_path) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!(ApiError {
-                error: format!("Project path '{}' is not registered", req.project_path)
-            })),
-        );
-    }
-
-    let task_id = uuid::Uuid::new_v4().to_string();
-    let project_id = format!("orch-{}", uuid::Uuid::new_v4());
-
-    // 解析 CLI 工具类型
-    let cli_tool = match req.cli_tool.as_deref() {
-        Some("codex") => CliTool::Codex,
-        _ => CliTool::Claude,
-    };
-
-    // 非 resume 时通过 CLI 位置参数注入 prompt（避免 PTY stdin 时序问题）
-    // 安全网：长 prompt 自动外部化为文件，避免终端黑屏
-    let initial_prompt_owned = if !is_resume {
-        req.prompt
-            .map(|p| externalize_long_prompt(&req.project_path, &task_id, p))
-    } else {
-        None
-    };
-    let initial_prompt = initial_prompt_owned.as_deref();
-
-    let session_id = match state.terminal_service.create_session(
-        &req.project_path,
-        120,
-        30,
-        req.workspace_name.as_deref(),
-        req.provider_id.as_deref(),
-        req.workspace_path.as_deref(),
-        cli_tool,
-        req.resume_id.as_deref(),
-        false,
-        None,
-        initial_prompt,
-        None,
+    match launch_task_internal(
+        &state,
+        LaunchTaskBatchItem {
+            project_path: req.project_path,
+            prompt: req.prompt,
+            provider_id: req.provider_id,
+            workspace_name: req.workspace_name,
+            workspace_path: req.workspace_path,
+            title: req.title,
+            resume_id: req.resume_id,
+            pane_id: req.pane_id,
+            cli_tool: req.cli_tool,
+        },
+        "REST::launch_task",
     ) {
-        Ok(sid) => {
-            info!(session_id = %sid, "REST::launch_task session created");
-            sid
-        }
-        Err(e) => {
-            error!(project = %req.project_path, err = %e, "REST::launch_task failed to create session");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!(ApiError {
-                    error: format!("Failed to create session: {}", e)
-                })),
-            );
-        }
-    };
+        Ok(response) => (StatusCode::OK, Json(serde_json::json!(response))),
+        Err(LaunchTaskError::BadRequest(error)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!(ApiError { error })),
+        ),
+        Err(LaunchTaskError::Internal(error)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!(ApiError { error })),
+        ),
+    }
+}
 
-    {
-        let mut tasks = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
-        cleanup_stale_tasks(&mut tasks);
-        tasks.insert(
-            task_id.clone(),
-            TaskStatus {
-                task_id: task_id.clone(),
-                session_id: session_id.clone(),
-                status: "launching".to_string(),
-                error: None,
-                created_at: std::time::Instant::now(),
-            },
+async fn handle_launch_tasks(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(req): Json<LaunchTasksRequest>,
+) -> impl IntoResponse {
+    if !verify_token(&headers, &state.token) {
+        warn!("REST::launch_tasks unauthorized");
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!(ApiError {
+                error: "Invalid or missing Bearer token".to_string()
+            })),
         );
     }
 
-    let event = OrchestratorLaunchEvent {
-        task_id: task_id.clone(),
-        session_id: session_id.clone(),
-        project_path: req.project_path.clone(),
-        project_id,
-        workspace_name: req.workspace_name.clone(),
-        provider_id: req.provider_id.clone(),
-        workspace_path: req.workspace_path.clone(),
-        title: req.title.clone(),
-        resume_id: req.resume_id.clone(),
-        pane_id: req.pane_id.clone(),
-        cli_tool: req.cli_tool.clone(),
-    };
-    let _ = state.app_handle.emit("orchestrator-launch-task", &event);
+    if !check_rate_limit(&state.last_request_times) {
+        warn!("REST::launch_tasks rate limit exceeded");
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!(ApiError {
+                error: "Rate limit exceeded".to_string()
+            })),
+        );
+    }
 
-    let response = LaunchTaskResponse {
-        task_id,
-        session_id,
-        status: "launching".to_string(),
-    };
-
-    (StatusCode::OK, Json(serde_json::json!(response)))
+    match launch_tasks_internal(&state, req.tasks, "REST::launch_tasks") {
+        Ok(response) => (StatusCode::OK, Json(serde_json::json!(response))),
+        Err(LaunchTaskError::BadRequest(error)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!(ApiError { error })),
+        ),
+        Err(LaunchTaskError::Internal(error)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!(ApiError { error })),
+        ),
+    }
 }
 
 async fn handle_list_projects(
@@ -1835,9 +2006,13 @@ async fn handle_task_status(
         );
     }
 
-    let tasks = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
-    match tasks.get(&task_id) {
-        Some(status) => (StatusCode::OK, Json(serde_json::json!(status))),
+    let mut tasks = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    cleanup_stale_tasks(&mut tasks);
+    match tasks.get_mut(&task_id) {
+        Some(status) => {
+            refresh_task_status(&state, status);
+            (StatusCode::OK, Json(serde_json::json!(status)))
+        }
         None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!(ApiError {
@@ -1937,12 +2112,16 @@ async fn handle_session_status(
                     "sessionId": status.session_id,
                     "status": status.status,
                     "lastOutputAt": status.last_output_at,
+                    "exists": true,
                 })),
             ),
             None => (
                 StatusCode::NOT_FOUND,
-                Json(serde_json::json!(ApiError {
-                    error: format!("Session '{}' not found", session_id)
+                Json(serde_json::json!({
+                    "sessionId": session_id,
+                    "exists": false,
+                    "error": "SESSION_NOT_FOUND",
+                    "message": "Session not found. Call /api/sessions first to verify active sessions. If this is a historical task, use launch history or Claude sessions to recover instead of polling the stale session id.",
                 })),
             ),
         },
@@ -2116,11 +2295,44 @@ fn generate_token() -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
+fn refresh_task_status(state: &AppState, task: &mut TaskStatus) {
+    if matches!(task.status.as_str(), "failed" | "exited") {
+        return;
+    }
+
+    let statuses = match state.terminal_service.get_all_status() {
+        Ok(statuses) => statuses,
+        Err(err) => {
+            warn!(session_id = %task.session_id, err = %err, "failed to refresh orchestrator task status");
+            return;
+        }
+    };
+
+    match statuses.iter().find(|s| s.session_id == task.session_id) {
+        Some(info) => match info.status {
+            SessionStatus::Exited => {
+                task.status = "failed".to_string();
+                task.error = Some("Session exited before task became ready".to_string());
+            }
+            SessionStatus::Active | SessionStatus::Idle | SessionStatus::WaitingInput => {
+                if task.status == "launching" {
+                    task.status = "running".to_string();
+                    task.error = None;
+                }
+            }
+        },
+        None => {
+            task.status = "failed".to_string();
+            task.error = Some("Session no longer exists".to_string());
+        }
+    }
+}
+
 /// L2: 清理已完成/超时/错误的旧任务（30 分钟淘汰）
 fn cleanup_stale_tasks(tasks: &mut HashMap<String, TaskStatus>) {
     let ttl = std::time::Duration::from_secs(30 * 60);
     tasks.retain(|_, t| {
-        let is_terminal = matches!(t.status.as_str(), "completed" | "error" | "timeout");
+        let is_terminal = matches!(t.status.as_str(), "completed" | "error" | "timeout" | "failed" | "exited");
         !(is_terminal && t.created_at.elapsed() > ttl)
     });
 }

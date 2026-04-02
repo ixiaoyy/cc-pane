@@ -29,6 +29,7 @@ function createPanel(tab?: Tab): Panel {
     projectId: "",
     projectPath: "",
     sessionId: null,
+    launchState: "idle",
   };
   return {
     type: "panel",
@@ -42,18 +43,37 @@ function createPanel(tab?: Tab): Panel {
 interface CreateTabOptions {
   projectId: string;
   projectPath: string;
+  sessionId?: string | null;
   resumeId?: string;
   workspaceName?: string;
   providerId?: string;
   workspacePath?: string;
   cliTool?: CliTool;
   customTitle?: string;
+  launchState?: Tab["launchState"];
+  launchError?: string;
+  orchestratorTaskId?: string;
   ssh?: SshConnectionInfo;
   machineName?: string;
 }
 
 function createTab(opts: CreateTabOptions): Tab {
-  const { projectId, projectPath, resumeId, workspaceName, providerId, workspacePath, cliTool, customTitle, ssh, machineName } = opts;
+  const {
+    projectId,
+    projectPath,
+    sessionId,
+    resumeId,
+    workspaceName,
+    providerId,
+    workspacePath,
+    cliTool,
+    customTitle,
+    launchState,
+    launchError,
+    orchestratorTaskId,
+    ssh,
+    machineName,
+  } = opts;
   let title: string;
   if (customTitle) {
     title = customTitle;
@@ -80,7 +100,7 @@ function createTab(opts: CreateTabOptions): Tab {
     contentType: "terminal",
     projectId,
     projectPath,
-    sessionId: null,
+    sessionId: sessionId ?? null,
     resumeId,
     workspaceName,
     providerId,
@@ -89,6 +109,9 @@ function createTab(opts: CreateTabOptions): Tab {
     launchClaude: (cliTool && cliTool !== "none") || undefined,
     ssh,
     machineName,
+    launchState: launchState ?? "idle",
+    launchError,
+    orchestratorTaskId,
   };
 }
 
@@ -143,6 +166,22 @@ interface ClosedTabSnapshot {
   machineName?: string;
 }
 
+function createClosedTabSnapshot(tab: Tab): ClosedTabSnapshot {
+  return {
+    projectId: tab.projectId,
+    projectPath: tab.projectPath,
+    title: tab.title,
+    resumeId: tab.resumeId,
+    workspaceName: tab.workspaceName,
+    providerId: tab.providerId,
+    workspacePath: tab.workspacePath,
+    launchClaude: tab.launchClaude,
+    cliTool: tab.cliTool,
+    ssh: tab.ssh,
+    machineName: tab.machineName,
+  };
+}
+
 interface PanesState {
   rootPane: PaneNode;
   activePaneId: string;
@@ -162,7 +201,7 @@ interface PanesState {
   resizePanes: (paneId: string, sizes: number[]) => void;
 
   // 标签
-  addTab: (paneId: string, opts: CreateTabOptions) => void;
+  addTab: (paneId: string, opts: CreateTabOptions, activate?: boolean) => void;
   closeTab: (paneId: string, tabId: string) => void;
   togglePinTab: (paneId: string, tabId: string) => void;
   renameTab: (paneId: string, tabId: string, newTitle: string) => void;
@@ -175,6 +214,13 @@ interface PanesState {
   selectTab: (paneId: string, tabId: string) => void;
   setActivePane: (paneId: string) => void;
   updateTabSession: (paneId: string, tabId: string, sessionId: string) => void;
+  setTabLaunchState: (
+    paneId: string,
+    tabId: string,
+    launchState: Tab["launchState"],
+    launchError?: string,
+    orchestratorTaskId?: string,
+  ) => void;
   openProject: (opts: CreateTabOptions) => void;
   openProjectInPane: (paneId: string, opts: CreateTabOptions) => void;
   nextTab: (paneId: string) => void;
@@ -294,18 +340,7 @@ export const usePanesStore = create<PanesState>()(
       if (closingPane?.type === "panel") {
         const recoverableTabs: ClosedTabSnapshot[] = closingPane.tabs
           .filter((t) => t.projectPath && t.contentType === "terminal")
-          .map((t) => ({
-            projectId: t.projectId,
-            projectPath: t.projectPath,
-            title: t.title,
-            resumeId: t.resumeId,
-            workspaceName: t.workspaceName,
-            providerId: t.providerId,
-            workspacePath: t.workspacePath,
-            launchClaude: t.launchClaude,
-            cliTool: t.cliTool,
-            ssh: t.ssh,
-          }));
+          .map(createClosedTabSnapshot);
         if (recoverableTabs.length > 0) {
           set((state) => {
             state.closedTabs.push(...recoverableTabs);
@@ -394,14 +429,31 @@ export const usePanesStore = create<PanesState>()(
       });
     },
 
-    addTab: (paneId, opts) => {
+    addTab: (paneId, opts, activate = true) => {
       set((state) => {
         const pane = findPane(state.rootPane, paneId);
         if (pane?.type !== "panel") return;
 
         const newTab = createTab(opts);
-        pane.tabs.push(newTab);
-        pane.activeTabId = newTab.id;
+        const activeTab = pane.tabs.find((t) => t.id === pane.activeTabId);
+        const shouldReplacePlaceholder = Boolean(
+          opts.projectPath &&
+          activeTab &&
+          !activeTab.projectPath &&
+          pane.tabs.length === 1
+        );
+
+        if (shouldReplacePlaceholder) {
+          const activeIndex = pane.tabs.findIndex((t) => t.id === pane.activeTabId);
+          pane.tabs.splice(activeIndex, 1, newTab);
+        } else {
+          pane.tabs.push(newTab);
+        }
+
+        if (activate) {
+          pane.activeTabId = newTab.id;
+          state.activePaneId = paneId;
+        }
       });
     },
 
@@ -540,28 +592,16 @@ export const usePanesStore = create<PanesState>()(
       const snapTab = snapPane.tabs.find((t) => t.id === tabId);
       if (!snapTab || snapTab.pinned) return;
 
-      // 保存可恢复标签
-      if (snapTab.projectPath && snapTab.contentType === "terminal") {
-        set((state) => {
-          state.closedTabs.push({
-            projectId: snapTab.projectId,
-            projectPath: snapTab.projectPath,
-            title: snapTab.title,
-            resumeId: snapTab.resumeId,
-            workspaceName: snapTab.workspaceName,
-            providerId: snapTab.providerId,
-            workspacePath: snapTab.workspacePath,
-            launchClaude: snapTab.launchClaude,
-            cliTool: snapTab.cliTool,
-            ssh: snapTab.ssh,
-            machineName: snapTab.machineName,
-          });
-        });
-      }
-
       if (snapPane.tabs.length <= 1) {
         get().closePane(paneId);
         return;
+      }
+
+      // 保存可恢复标签
+      if (snapTab.projectPath && snapTab.contentType === "terminal") {
+        set((state) => {
+          state.closedTabs.push(createClosedTabSnapshot(snapTab));
+        });
       }
 
       set((state) => {
@@ -674,7 +714,29 @@ export const usePanesStore = create<PanesState>()(
         const pane = findPane(state.rootPane, paneId);
         if (pane?.type !== "panel") return;
         const tab = pane.tabs.find((t) => t.id === tabId);
-        if (tab) tab.sessionId = sessionId;
+        if (!tab) return;
+        tab.sessionId = sessionId;
+        if (tab.contentType === "terminal") {
+          tab.launchState = "ready";
+          tab.launchError = undefined;
+        }
+      });
+    },
+
+    setTabLaunchState: (paneId, tabId, launchState, launchError, orchestratorTaskId) => {
+      set((state) => {
+        const pane = findPane(state.rootPane, paneId);
+        if (pane?.type !== "panel") return;
+        const tab = pane.tabs.find((t) => t.id === tabId);
+        if (!tab || tab.contentType !== "terminal") return;
+        tab.launchState = launchState;
+        tab.launchError = launchError;
+        if (orchestratorTaskId !== undefined) {
+          tab.orchestratorTaskId = orchestratorTaskId;
+        }
+        if (launchState === "failed") {
+          tab.sessionId = null;
+        }
       });
     },
 
@@ -903,6 +965,7 @@ export const usePanesStore = create<PanesState>()(
           projectId: "",
           projectPath,
           sessionId: null,
+          launchState: "idle",
         };
         pane.tabs.push(newTab);
         pane.activeTabId = newTab.id;
@@ -931,6 +994,7 @@ export const usePanesStore = create<PanesState>()(
           projectId: "",
           projectPath,
           sessionId: null,
+          launchState: "idle",
         };
         pane.tabs.push(newTab);
         pane.activeTabId = newTab.id;

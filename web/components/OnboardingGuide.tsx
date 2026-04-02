@@ -1,9 +1,9 @@
 /**
  * 新手引导 Dialog — 环境检测 + 欢迎概念 + AI 引导入口
  */
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { CheckCircle2, XCircle, Loader2, FolderTree, FolderOpen, Wrench, ArrowRight, ArrowLeft } from "lucide-react";
+import { CheckCircle2, XCircle, Loader2, FolderTree, FolderOpen, Wrench, ArrowRight, ArrowLeft, RefreshCw, Download, KeyRound } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -13,11 +13,12 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useDialogStore, useSettingsStore, useActivityBarStore, useSelfChatStore } from "@/stores";
-import { terminalService } from "@/services";
-import type { EnvironmentInfo } from "@/types";
+import { terminalService, providerService } from "@/services";
+import type { EnvironmentInfo, Provider } from "@/types";
 
-type Step = "env-check" | "cli-choice" | "welcome";
+type Step = "env-check" | "cli-choice" | "provider-config" | "welcome";
 
 export default function OnboardingGuide() {
   const { t } = useTranslation("onboarding");
@@ -28,23 +29,115 @@ export default function OnboardingGuide() {
   const [envInfo, setEnvInfo] = useState<EnvironmentInfo | null>(null);
   const [checking, setChecking] = useState(false);
   const [cliChoice, setCliChoice] = useState<string>("codex");
+  const [installingToolId, setInstallingToolId] = useState<string | null>(null);
+  const [installLog, setInstallLog] = useState<string>("");
+  const [providerApiKey, setProviderApiKey] = useState("");
+  const [providerBaseUrl, setProviderBaseUrl] = useState("");
+  const [providerSaved, setProviderSaved] = useState(false);
+  const [providerSaving, setProviderSaving] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string>("");
 
-  const selectedCliReady = envInfo?.cliTools.find((t) => t.id === cliChoice)?.installed ?? false;
-  const envReady = envInfo?.node.installed && selectedCliReady;
+  const selectedCli = envInfo?.cliTools.find((t) => t.id === cliChoice) ?? null;
+  const selectedCliReady = selectedCli?.installed ?? false;
+  const envReady = selectedCliReady;
+  const providerRequired = useMemo(() => cliChoice === "codex" || cliChoice === "claude", [cliChoice]);
+  const providerReady = !providerRequired || providerSaved;
+
+  const refreshEnvironment = useCallback(async () => {
+    setChecking(true);
+    setErrorMessage("");
+    try {
+      const info = await terminalService.checkEnvironment();
+      setEnvInfo(info);
+    } catch (error) {
+      console.error(error);
+      setErrorMessage(t("envCheckFailed"));
+    } finally {
+      setChecking(false);
+    }
+  }, [t]);
 
   // 打开时自动检测环境 + 从设置恢复 CLI 选择
   useEffect(() => {
     if (!open) return;
     setStep("env-check");
+    setInstallLog("");
+    setProviderApiKey("");
+    setProviderBaseUrl("");
+    setProviderSaved(false);
+    setErrorMessage("");
     const saved = useSettingsStore.getState().settings?.general.defaultCliTool;
     if (saved && saved !== "none") setCliChoice(saved);
-    setChecking(true);
-    terminalService
-      .checkEnvironment()
-      .then(setEnvInfo)
-      .catch(console.error)
-      .finally(() => setChecking(false));
-  }, [open]);
+    void refreshEnvironment();
+  }, [open, refreshEnvironment]);
+
+  useEffect(() => {
+    setProviderSaved(false);
+    setProviderApiKey("");
+    setProviderBaseUrl("");
+    setErrorMessage("");
+  }, [cliChoice]);
+
+  const handleInstallCli = useCallback(async (toolId: string) => {
+    setInstallingToolId(toolId);
+    setInstallLog("");
+    setErrorMessage("");
+    try {
+      const result = await providerService.installCliTool(toolId);
+      const chunks = [result.command, result.stdout, result.stderr].filter(Boolean);
+      setInstallLog(chunks.join("\n\n"));
+      if (!result.success) {
+        setErrorMessage(t("installCliFailed"));
+      }
+      await refreshEnvironment();
+    } catch (error) {
+      console.error(error);
+      setErrorMessage(t("installCliFailed"));
+    } finally {
+      setInstallingToolId(null);
+    }
+  }, [refreshEnvironment, t]);
+
+  const handleSaveProvider = useCallback(async () => {
+    const apiKey = providerApiKey.trim();
+    const baseUrl = providerBaseUrl.trim();
+
+    if (!apiKey) {
+      setErrorMessage(t("providerApiKeyRequired"));
+      return;
+    }
+
+    setProviderSaving(true);
+    setErrorMessage("");
+
+    try {
+      const providers = await providerService.listProviders();
+      const providerId = `onboarding-${cliChoice}`;
+      const provider: Provider = {
+        id: providerId,
+        name: cliChoice === "codex" ? "Codex Onboarding" : "Claude Onboarding",
+        providerType: cliChoice === "codex" ? "open_ai" : "anthropic",
+        apiKey,
+        baseUrl: baseUrl || null,
+        isDefault: true,
+      };
+
+      const exists = providers.some((item) => item.id === providerId);
+      if (exists) {
+        await providerService.updateProvider(provider);
+      } else {
+        await providerService.addProvider(provider);
+      }
+      await providerService.setDefaultProvider(providerId);
+      setProviderSaved(true);
+      setStep("welcome");
+    } catch (error) {
+      console.error(error);
+      setErrorMessage(t("saveProviderFailed"));
+    } finally {
+      setProviderSaving(false);
+    }
+  }, [cliChoice, providerApiKey, providerBaseUrl, t]);
 
   const handleSkip = useCallback(async () => {
     // 仅标记 onboarding 已完成，不覆盖用户已有的 CLI 选择
@@ -122,10 +215,27 @@ export default function OnboardingGuide() {
               )}
             </div>
 
-            <DialogFooter>
-              <Button variant="ghost" size="sm" onClick={handleSkip}>
-                {t("skip")}
-              </Button>
+            {errorMessage && (
+              <p className="text-xs" style={{ color: "var(--destructive, #ef4444)" }}>
+                {errorMessage}
+              </p>
+            )}
+            {installLog && (
+              <div className="max-h-32 overflow-auto rounded border p-2 text-[11px] font-mono" style={{ borderColor: "var(--app-border)", color: "var(--app-text-secondary)" }}>
+                <pre className="whitespace-pre-wrap break-all">{installLog}</pre>
+              </div>
+            )}
+
+            <DialogFooter className="flex-wrap gap-2 sm:justify-between">
+              <div className="flex gap-2">
+                <Button variant="ghost" size="sm" onClick={handleSkip}>
+                  {t("skip")}
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => void refreshEnvironment()} disabled={checking}>
+                  <RefreshCw className={`w-4 h-4 mr-1 ${checking ? "animate-spin" : ""}`} />
+                  {t("recheck")}
+                </Button>
+              </div>
               <Button
                 size="sm"
                 onClick={() => setStep("cli-choice")}
@@ -153,16 +263,105 @@ export default function OnboardingGuide() {
                   detected={tool.installed}
                   detectedLabel={t("cliDetected")}
                   notDetectedLabel={t("cliNotDetected")}
+                  action={
+                    !tool.installed ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="mt-2"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleInstallCli(tool.id);
+                        }}
+                        disabled={installingToolId !== null}
+                      >
+                        {installingToolId === tool.id ? (
+                          <Loader2 className="w-4 h-4 mr-1 animate-spin" />
+                        ) : (
+                          <Download className="w-4 h-4 mr-1" />
+                        )}
+                        {t("installCli")}
+                      </Button>
+                    ) : null
+                  }
                 />
               ))}
             </div>
+
+            {errorMessage && (
+              <p className="text-xs" style={{ color: "var(--destructive, #ef4444)" }}>
+                {errorMessage}
+              </p>
+            )}
 
             <DialogFooter>
               <Button variant="ghost" size="sm" onClick={() => setStep("env-check")}>
                 <ArrowLeft className="w-4 h-4 mr-1" /> {t("back")}
               </Button>
-              <Button size="sm" onClick={() => setStep("welcome")}>
+              <Button size="sm" onClick={() => setStep("provider-config")}>
                 {t("next")} <ArrowRight className="w-4 h-4 ml-1" />
+              </Button>
+            </DialogFooter>
+          </>
+        ) : step === "provider-config" ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>{t("providerConfig")}</DialogTitle>
+              <DialogDescription>{t("providerConfigDesc", { cliName: selectedCli?.displayName ?? cliChoice })}</DialogDescription>
+            </DialogHeader>
+
+            <div className="flex flex-col gap-3 py-2">
+              <div className="rounded-lg border p-3" style={{ borderColor: "var(--app-border)" }}>
+                <div className="flex items-center gap-2 text-sm font-medium" style={{ color: "var(--app-text-primary)" }}>
+                  <KeyRound className="w-4 h-4" />
+                  {t("providerApiKeyLabel")}
+                </div>
+                <Input
+                  className="mt-2"
+                  type="password"
+                  value={providerApiKey}
+                  onChange={(e) => setProviderApiKey(e.target.value)}
+                  placeholder={cliChoice === "codex" ? "sk-..." : "sk-ant-..."}
+                />
+              </div>
+
+              <div>
+                <div className="text-sm font-medium mb-1" style={{ color: "var(--app-text-primary)" }}>
+                  {t("providerBaseUrlLabel")}
+                </div>
+                <Input
+                  value={providerBaseUrl}
+                  onChange={(e) => setProviderBaseUrl(e.target.value)}
+                  placeholder={t("providerBaseUrlPlaceholder")}
+                />
+                <p className="text-xs mt-1" style={{ color: "var(--app-text-tertiary)" }}>
+                  {t("providerBaseUrlHint")}
+                </p>
+              </div>
+
+              {providerSaved && (
+                <p className="text-xs" style={{ color: "var(--app-success, #22c55e)" }}>
+                  {t("providerSaved")}
+                </p>
+              )}
+              {errorMessage && (
+                <p className="text-xs" style={{ color: "var(--destructive, #ef4444)" }}>
+                  {errorMessage}
+                </p>
+              )}
+            </div>
+
+            <DialogFooter>
+              <Button variant="ghost" size="sm" onClick={() => setStep("cli-choice")}>
+                <ArrowLeft className="w-4 h-4 mr-1" /> {t("back")}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setStep("welcome")}>
+                {t("skipProvider")}
+              </Button>
+              <Button size="sm" onClick={handleSaveProvider} disabled={providerSaving}>
+                {providerSaving ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : null}
+                {t("saveProvider")}
               </Button>
             </DialogFooter>
           </>
@@ -210,8 +409,8 @@ export default function OnboardingGuide() {
               <Button
                 size="sm"
                 onClick={handleStartAiGuide}
-                disabled={!envReady}
-                title={!envReady ? t("startAiGuideDisabled") : undefined}
+                disabled={!envReady || !providerReady}
+                title={!envReady || !providerReady ? t("startAiGuideDisabled") : undefined}
               >
                 {t("startAiGuide")} <ArrowRight className="w-4 h-4 ml-1" />
               </Button>
@@ -304,6 +503,7 @@ function CliOptionCard({
   detected,
   detectedLabel,
   notDetectedLabel,
+  action,
 }: {
   selected: boolean;
   onClick: () => void;
@@ -312,6 +512,7 @@ function CliOptionCard({
   detected: boolean;
   detectedLabel: string;
   notDetectedLabel: string;
+  action?: React.ReactNode;
 }) {
   return (
     <button
@@ -351,6 +552,7 @@ function CliOptionCard({
         )}
         {detected ? detectedLabel : notDetectedLabel}
       </span>
+      {action}
     </button>
   );
 }

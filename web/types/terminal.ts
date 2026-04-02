@@ -26,6 +26,8 @@ export interface CliToolCapabilities {
   compatibleProviderTypes: string[];
 }
 
+export type TerminalLaunchState = "idle" | "launching" | "ready" | "failed";
+
 /** 通用标签 */
 export interface Tab {
   id: string;
@@ -48,6 +50,9 @@ export interface Tab {
   ssh?: import("./workspace").SshConnectionInfo; // SSH 远程连接信息
   machineName?: string; // SSH 机器名称（用于 Tab 标题显示）
   disconnected?: boolean; // SSH 终端断连状态（用于显示重连 UI）
+  orchestratorTaskId?: string; // 编排器任务 ID（用于回写启动状态）
+  launchState?: TerminalLaunchState; // 终端启动状态
+  launchError?: string; // 启动失败原因
 }
 
 /** 终端会话状态 */
@@ -72,6 +77,7 @@ export interface CreateSessionRequest {
   resumeId?: string;
   skipMcp?: boolean;
   appendSystemPrompt?: string;
+  initialPrompt?: string;
   ssh?: import("./workspace").SshConnectionInfo;
 }
 

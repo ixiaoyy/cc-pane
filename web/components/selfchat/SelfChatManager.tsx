@@ -1,14 +1,49 @@
-import { useCallback, useRef, useEffect } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2 } from "lucide-react";
+import { Bot, CheckSquare, FolderKanban, ListTodo, Loader2, MessageSquareText } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { TerminalView } from "@/components/panes";
 import type { TerminalViewHandle } from "@/components/panes";
 import SelfChatContextBar from "./SelfChatContextBar";
 import { useSelfChatStore, useSettingsStore, usePanesStore } from "@/stores";
-import { selfChatService, terminalService } from "@/services";
+import { selfChatService, specService, terminalService } from "@/services";
 import { isTauriReady } from "@/utils";
 
 const LOG_PREFIX = "[SelfChat]";
+
+type QuickActionKey = "morning" | "todos" | "sessions" | "free";
+
+const QUICK_ACTIONS: Array<{
+  key: QuickActionKey;
+  title: string;
+  description: string;
+  icon: typeof Bot;
+}> = [
+  {
+    key: "morning",
+    title: "上班了",
+    description: "进入晨间开工流程：检查 spec/plan、整理待办、批量派发任务。",
+    icon: FolderKanban,
+  },
+  {
+    key: "todos",
+    title: "整理待办",
+    description: "先看当前 Todo，做简要归类和下一步建议。",
+    icon: ListTodo,
+  },
+  {
+    key: "sessions",
+    title: "查看会话",
+    description: "汇总当前活跃会话、运行状态和可恢复入口。",
+    icon: CheckSquare,
+  },
+  {
+    key: "free",
+    title: "自由模式",
+    description: "直接进入普通助手模式，等待我输入具体任务。",
+    icon: MessageSquareText,
+  },
+];
 
 export default function SelfChatManager() {
   const { t } = useTranslation("common");
@@ -32,44 +67,44 @@ export default function SelfChatManager() {
   const terminalRef = useRef<TerminalViewHandle>(null);
   const autoStartedRef = useRef(false);
   const terminalKeyRef = useRef(0);
+  const [launching, setLaunching] = useState(false);
 
-  // 自动启动：进入 selfchat 模式时先收集上下文，再启动会话
-  useEffect(() => {
-    if (activeSession || autoStartedRef.current) return;
-    if (!isTauriReady()) {
-      console.info(`${LOG_PREFIX} Skipping auto-start outside Tauri runtime`);
-      return;
-    }
+  const startRoutedSession = useCallback(async (action: QuickActionKey) => {
+    if (launching) return;
+    setLaunching(true);
     autoStartedRef.current = true;
 
-    const onboarding = useSelfChatStore.getState().isOnboarding;
-    console.info(`${LOG_PREFIX} Auto-starting: collecting context + fetching app CWD... (onboarding=${onboarding})`);
-
-    const collectPrompt = onboarding
-      ? Promise.resolve(
-          selfChatService.collectOnboardingContext(
+    try {
+      const onboarding = useSelfChatStore.getState().isOnboarding;
+      const prompt = onboarding
+        ? selfChatService.collectOnboardingContext(
             useSettingsStore.getState().settings?.general.language ?? "zh-CN"
           )
-        )
-      : selfChatService.collectAppContext();
+        : await selfChatService.collectRoutedContext(action);
+      const startupCommand = onboarding ? null : selfChatService.collectRouteStartupCommand(action);
+      const cwd = await selfChatService.getAppCwd();
+      const activeSpec = onboarding ? null : await specService.getActiveSummary(cwd).catch((err) => {
+        console.warn(`${LOG_PREFIX} Failed to load active spec summary:`, err);
+        return null;
+      });
 
-    Promise.all([
-      selfChatService.getAppCwd(),
-      collectPrompt,
-    ]).then(([cwd, prompt]) => {
-      // 再次检查避免竞争
       if (useSelfChatStore.getState().activeSession) {
         console.warn(`${LOG_PREFIX} Race condition: session already exists, skipping start`);
         return;
       }
-      console.info(`${LOG_PREFIX} Starting session, appCwd=${cwd}, promptLen=${prompt.length}`);
-      startSession(cwd, prompt);
+
+      console.info(
+        `${LOG_PREFIX} Starting routed session, action=${action}, appCwd=${cwd}, promptLen=${prompt.length}, startupCommandLen=${startupCommand?.length ?? 0}, activeSpec=${activeSpec?.specId ?? "none"}`
+      );
+      startSession(cwd, prompt, startupCommand, activeSpec);
       terminalKeyRef.current += 1;
-    }).catch((err) => {
-      console.error(`${LOG_PREFIX} FAILED to init:`, err);
+    } catch (err) {
+      console.error(`${LOG_PREFIX} FAILED to init routed session:`, err);
       autoStartedRef.current = false;
-    });
-  }, [activeSession, startSession]);
+    } finally {
+      setLaunching(false);
+    }
+  }, [launching, startSession]);
 
   const handleRestart = useCallback(() => {
     console.info(`${LOG_PREFIX} Restart requested`);
@@ -106,18 +141,35 @@ export default function SelfChatManager() {
         updatePtySessionId(session.id, ptySessionId);
         setStatus(session.id, "running");
 
-        // Onboarding 模式：延时自动发送初始消息触发 Claude 引导回复
+        // Onboarding 模式：延时自动发送初始消息触发引导回复
         if (useSelfChatStore.getState().isOnboarding) {
           console.info(`${LOG_PREFIX} Onboarding mode: will auto-send initial message in 5s`);
           setTimeout(() => {
             const current = useSelfChatStore.getState().activeSession;
             if (current?.ptySessionId === ptySessionId && current.status === "running") {
               console.info(`${LOG_PREFIX} Sending onboarding initial message`);
-              terminalService.write(ptySessionId, "你好，我是新用户\r");
+              terminalService.write(ptySessionId, "你好，我是新用户\r").catch((err) => {
+                console.error(`${LOG_PREFIX} Failed to send onboarding initial message:`, err);
+              });
             } else {
               console.info(`${LOG_PREFIX} Skipped onboarding message: session changed or not running`);
             }
           }, 5000);
+        }
+
+        if (!useSelfChatStore.getState().isOnboarding && defaultCliTool === "codex" && session.startupCommand) {
+          console.info(`${LOG_PREFIX} Codex mode: will auto-send startup command in 800ms`);
+          setTimeout(() => {
+            const current = useSelfChatStore.getState().activeSession;
+            if (current?.ptySessionId === ptySessionId && current.status === "running" && current.startupCommand) {
+              console.info(`${LOG_PREFIX} Sending codex startup command`);
+              terminalService.write(ptySessionId, `${current.startupCommand}\r`).catch((err) => {
+                console.error(`${LOG_PREFIX} Failed to send codex startup command:`, err);
+              });
+            } else {
+              console.info(`${LOG_PREFIX} Skipped codex startup command: session changed or not running`);
+            }
+          }, 800);
         }
       } else {
         console.warn(`${LOG_PREFIX} PTY session created but no active selfChat session`);
@@ -159,7 +211,8 @@ export default function SelfChatManager() {
             cliTool={defaultCliTool}
             providerId={activeProviderId}
             skipMcp={false}
-            appendSystemPrompt={activeSession.systemPrompt ?? undefined}
+            appendSystemPrompt={defaultCliTool === "claude" ? (activeSession.systemPrompt ?? undefined) : undefined}
+            initialPrompt={undefined}
             onSessionCreated={handleSessionCreated}
             onSessionExited={handleSessionExited}
           />
@@ -181,14 +234,55 @@ export default function SelfChatManager() {
     );
   }
 
-  // 加载中 / 空状态
+  // 空状态：先展示快捷入口，由用户显式选择分流
   return (
-    <div className="flex-1 flex items-center justify-center">
-      <div className="text-center space-y-3">
-        <Loader2 className="w-8 h-8 mx-auto text-muted-foreground/60 animate-spin" />
-        <p className="text-sm text-muted-foreground">
-          {t("selfChat.emptyState")}
-        </p>
+    <div className="flex-1 flex items-center justify-center p-6">
+      <div className="w-full max-w-3xl space-y-6">
+        <div className="text-center space-y-2">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-border/60 bg-muted/40">
+            <Bot className="h-6 w-6 text-muted-foreground" />
+          </div>
+          <h2 className="text-xl font-semibold">选择开始方式</h2>
+          <p className="text-sm text-muted-foreground">
+            先选一个入口，我再按对应流程启动，不再默认先说一堆话。
+          </p>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-2">
+          {QUICK_ACTIONS.map((action) => {
+            const Icon = action.icon;
+            return (
+              <Button
+                key={action.key}
+                type="button"
+                variant="outline"
+                className="h-auto justify-start p-4 text-left"
+                disabled={launching}
+                onClick={() => { void startRoutedSession(action.key); }}
+              >
+                <div className="flex items-start gap-3">
+                  <Icon className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
+                  <div className="space-y-1">
+                    <div className="font-medium text-foreground">{action.title}</div>
+                    <div className="text-xs leading-5 text-muted-foreground whitespace-normal">
+                      {action.description}
+                    </div>
+                  </div>
+                </div>
+              </Button>
+            );
+          })}
+        </div>
+
+        <div className="text-center text-xs text-muted-foreground">
+          {launching ? (
+            <span className="inline-flex items-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin" /> 正在启动所选流程...
+            </span>
+          ) : (
+            <span>也可以直接选“自由模式”，再手动输入具体任务。</span>
+          )}
+        </div>
       </div>
     </div>
   );

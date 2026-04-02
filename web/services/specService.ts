@@ -4,6 +4,7 @@ import type {
   SpecStatus,
   CreateSpecRequest,
   UpdateSpecRequest,
+  SpecSummary,
 } from "@/types/spec";
 
 export const specService = {
@@ -46,6 +47,10 @@ export const specService = {
 
   async delete(projectPath: string, specId: string): Promise<void> {
     return invoke<void>("delete_spec", { projectPath, specId });
+  },
+
+  async getActiveSummary(projectPath: string): Promise<SpecSummary | null> {
+    return invoke<SpecSummary | null>("get_active_spec_summary", { projectPath });
   },
 
   async syncTasks(

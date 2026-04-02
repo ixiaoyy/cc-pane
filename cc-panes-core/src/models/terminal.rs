@@ -40,6 +40,8 @@ pub struct CreateSessionRequest {
     pub skip_mcp: bool,
     pub append_system_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<crate::models::workspace::SshConnectionInfo>,
 }
 

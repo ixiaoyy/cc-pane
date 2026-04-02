@@ -1,3 +1,4 @@
+pub mod change_report_service;
 pub mod claude_session_service;
 pub mod default_skill_service;
 pub mod file_search_index;
@@ -21,6 +22,7 @@ mod todo_service;
 mod workspace_service;
 mod worktree_service;
 
+pub use change_report_service::ChangeReportService;
 pub use default_skill_service::DefaultSkillService;
 pub use file_search_index::FileSearchIndex;
 pub use filesystem_service::FileSystemService;

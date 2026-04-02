@@ -1,5 +1,14 @@
 export type ProviderType = "anthropic" | "bedrock" | "vertex" | "proxy" | "config_profile" | "open_ai";
 
+export interface CliInstallResult {
+  toolId: string;
+  command: string;
+  success: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+}
+
 export interface Provider {
   id: string;
   name: string;

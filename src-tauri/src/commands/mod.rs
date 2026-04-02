@@ -1,3 +1,4 @@
+mod change_report_commands;
 mod claude_commands;
 mod filesystem_commands;
 mod git_commands;
@@ -23,6 +24,7 @@ mod window_commands;
 mod workspace_commands;
 mod worktree_commands;
 
+pub use change_report_commands::*;
 pub use claude_commands::*;
 pub use filesystem_commands::*;
 pub use git_commands::*;

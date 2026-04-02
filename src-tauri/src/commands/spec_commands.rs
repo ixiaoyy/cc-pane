@@ -73,6 +73,15 @@ pub fn sync_spec_tasks(
     service.sync_tasks(&project_path, &spec_id)
 }
 
+#[tauri::command]
+pub fn get_active_spec_summary(
+    service: State<'_, Arc<SpecService>>,
+    project_path: String,
+) -> AppResult<Option<SpecSummary>> {
+    debug!(project_path = %project_path, "cmd::get_active_spec_summary");
+    service.get_active_spec_summary(&project_path)
+}
+
 /// 终端退出时的 Spec 处理：sync_tasks → git diff --stat HEAD → append_log
 #[tauri::command]
 pub fn handle_terminal_exit_spec(

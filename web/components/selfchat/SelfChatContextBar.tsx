@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { Bot, RotateCcw, Square } from "lucide-react";
+import { Bot, FileText, RotateCcw, Square } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { SelfChatSession } from "@/types";
@@ -47,6 +47,13 @@ export default function SelfChatContextBar({
       <Bot className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
       <span className="text-xs font-medium">CC-Panes</span>
       {statusBadge}
+      {session.activeSpec ? (
+        <Badge variant="outline" className="max-w-[320px] gap-1 text-xs text-sky-500 border-sky-500/30">
+          <FileText className="h-3 w-3 shrink-0" />
+          <span className="truncate">{session.activeSpec.title}</span>
+          <span className="text-muted-foreground">· {session.activeSpec.tasksSummary}</span>
+        </Badge>
+      ) : null}
 
       <div className="ml-auto flex items-center gap-1">
         <Button

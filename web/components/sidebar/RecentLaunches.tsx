@@ -142,7 +142,7 @@ export default function RecentLaunches({ launchHistory, onOpenTerminal, onClearH
                   <span className="text-[10px] text-[var(--app-text-tertiary)]">
                     {formatRelativeTime(record.launchedAt)}
                   </span>
-                  <ResumeDetailPopover record={record} onResume={handleResume} onDelete={onDeleteRecord}>
+                  <ResumeDetailPopover record={record} onDelete={onDeleteRecord}>
                     <button
                       className="p-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity hover:bg-[var(--app-hover)] text-[var(--app-text-tertiary)]"
                     >

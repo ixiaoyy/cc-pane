@@ -106,7 +106,7 @@ pub struct GeneralSettings {
 }
 
 fn default_cli_tool() -> String {
-    "claude".to_string()
+    "codex".to_string()
 }
 
 fn default_log_level() -> String {

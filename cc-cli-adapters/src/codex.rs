@@ -6,6 +6,10 @@ use crate::{
 };
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 pub struct CodexAdapter {
@@ -33,6 +37,74 @@ impl CodexAdapter {
                 supports_workspace: true,
                 compatible_provider_types: vec!["openai".into(), "custom".into()],
             },
+        }
+    }
+
+    fn codex_mcp_lock_path(&self, ctx: &CliAdapterContext) -> PathBuf {
+        ctx.data_dir.join("locks").join("codex-mcp-add.lock")
+    }
+
+    fn with_mcp_registration_lock<F>(&self, ctx: &CliAdapterContext, f: F)
+    where
+        F: FnOnce(),
+    {
+        let lock_path = self.codex_mcp_lock_path(ctx);
+        if let Some(parent) = lock_path.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                warn!(
+                    session_id = %ctx.session_id,
+                    path = %parent.display(),
+                    err = %e,
+                    "[codex] Failed to create MCP lock directory, continuing without lock"
+                );
+                f();
+                return;
+            }
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(lock_file) => {
+                    f();
+                    drop(lock_file);
+                    if let Err(e) = fs::remove_file(&lock_path) {
+                        warn!(
+                            session_id = %ctx.session_id,
+                            path = %lock_path.display(),
+                            err = %e,
+                            "[codex] Failed to remove MCP lock file"
+                        );
+                    }
+                    return;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if Instant::now() >= deadline {
+                        warn!(
+                            session_id = %ctx.session_id,
+                            path = %lock_path.display(),
+                            "[codex] Timed out waiting for MCP registration lock, skipping lock protection"
+                        );
+                        f();
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(120));
+                }
+                Err(e) => {
+                    warn!(
+                        session_id = %ctx.session_id,
+                        path = %lock_path.display(),
+                        err = %e,
+                        "[codex] Failed to acquire MCP registration lock, continuing without lock"
+                    );
+                    f();
+                    return;
+                }
+            }
         }
     }
 
@@ -95,30 +167,32 @@ impl CodexAdapter {
             "CC_PANES_API_TOKEN".to_string(),
         ]);
 
-        match crate::no_window_command(&program).args(&spawn_args).output() {
-            Ok(output) if output.status.success() => {
-                info!(
-                    session_id = %ctx.session_id,
-                    "[codex] Registered ccpanes MCP: port={}",
-                    port
-                );
+        self.with_mcp_registration_lock(ctx, || {
+            match crate::no_window_command(&program).args(&spawn_args).output() {
+                Ok(output) if output.status.success() => {
+                    info!(
+                        session_id = %ctx.session_id,
+                        "[codex] Registered ccpanes MCP: port={}",
+                        port
+                    );
+                }
+                Ok(output) => {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    warn!(
+                        session_id = %ctx.session_id,
+                        "[codex] codex mcp add failed: {}",
+                        stderr
+                    );
+                }
+                Err(e) => {
+                    warn!(
+                        session_id = %ctx.session_id,
+                        "[codex] Failed to run codex mcp add: {}",
+                        e
+                    );
+                }
             }
-            Ok(output) => {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                warn!(
-                    session_id = %ctx.session_id,
-                    "[codex] codex mcp add failed: {}",
-                    stderr
-                );
-            }
-            Err(e) => {
-                warn!(
-                    session_id = %ctx.session_id,
-                    "[codex] Failed to run codex mcp add: {}",
-                    e
-                );
-            }
-        }
+        });
     }
 }
 

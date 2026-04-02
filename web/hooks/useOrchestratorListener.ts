@@ -21,7 +21,28 @@ import {
 } from "@/stores";
 import { isTauriReady } from "@/utils";
 
-import type { CliTool } from "@/types";
+import type { CliTool, Panel } from "@/types";
+
+function pickAutoSplitTarget(panels: Panel[]): { basePaneId: string | null; direction: "right" | "down" } {
+  if (panels.length === 0) {
+    return { basePaneId: null, direction: "right" };
+  }
+
+  if (panels.length === 1) {
+    return { basePaneId: panels[0].id, direction: "right" };
+  }
+
+  if (panels.length === 2) {
+    return { basePaneId: panels[0].id, direction: "down" };
+  }
+
+  if (panels.length === 3) {
+    return { basePaneId: panels[1].id, direction: "down" };
+  }
+
+  const target = [...panels].sort((a, b) => a.tabs.length - b.tabs.length)[0];
+  return { basePaneId: target?.id ?? panels[0].id, direction: "down" };
+}
 
 interface OrchestratorLaunchPayload {
   taskId: string;
@@ -48,6 +69,7 @@ export function useOrchestratorListener() {
         "orchestrator-launch-task",
         (event) => {
           const {
+            taskId,
             sessionId,
             projectPath,
             projectId,
@@ -65,15 +87,16 @@ export function useOrchestratorListener() {
           );
 
           const activityBar = useActivityBarStore.getState();
-          if (activityBar.appViewMode !== "panes") {
-            activityBar.setAppViewMode("panes");
-          }
+          const previousViewMode = activityBar.appViewMode;
 
           const panesStore = usePanesStore.getState();
           const activePane = panesStore.activePane();
+          const previousActivePaneId = panesStore.activePaneId;
           const defaultCliTool = useSettingsStore.getState().settings?.general.defaultCliTool ?? "codex";
 
-          // 如果指定了 paneId 且有效，使用它；否则 fallback 到 activePane
+          // 编排任务默认静默创建：
+          // - 不强制切换到 panes 视图
+          // - 未指定 paneId 时，优先形成稳定的 2x2 布局，再继续追加
           let paneId: string;
           if (targetPaneId) {
             const targetPane = panesStore.findPaneById(targetPaneId);
@@ -81,27 +104,39 @@ export function useOrchestratorListener() {
               ? targetPane.id
               : (activePane?.id ?? panesStore.rootPane.id);
           } else {
-            paneId = activePane?.id ?? panesStore.rootPane.id;
+            const panels = panesStore.allPanels();
+            const { basePaneId, direction } = pickAutoSplitTarget(panels);
+            const resolvedBasePaneId = basePaneId ?? activePane?.id ?? panesStore.rootPane.id;
+
+            if (direction === "down") {
+              panesStore.splitDown(resolvedBasePaneId);
+            } else {
+              panesStore.splitRight(resolvedBasePaneId);
+            }
+            paneId = usePanesStore.getState().activePaneId;
           }
 
           const resolvedCliTool = (rawCliTool || defaultCliTool) as CliTool;
           panesStore.addTab(paneId, {
             projectId,
             projectPath,
+            sessionId,
             workspaceName,
             providerId,
             workspacePath,
             cliTool: resolvedCliTool,
             customTitle: title,
-          });
+            launchState: "ready",
+            orchestratorTaskId: taskId,
+          }, true);
 
           const updatedState = usePanesStore.getState();
-          const pane = updatedState.findPaneById(paneId);
-          if (pane?.type === "panel") {
-            const lastTab = pane.tabs[pane.tabs.length - 1];
-            if (lastTab && lastTab.projectId === projectId) {
-              updatedState.updateTabSession(paneId, lastTab.id, sessionId);
-            }
+
+          if (previousActivePaneId) {
+            updatedState.setActivePane(previousActivePaneId);
+          }
+          if (useActivityBarStore.getState().appViewMode !== previousViewMode) {
+            useActivityBarStore.getState().setAppViewMode(previousViewMode);
           }
         }
       )

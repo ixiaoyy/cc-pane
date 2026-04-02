@@ -3,6 +3,7 @@ use crate::services::ProviderService;
 use crate::utils::AppResult;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tracing::debug;
@@ -52,6 +53,17 @@ pub fn remove_provider(id: String, service: State<'_, Arc<ProviderService>>) -> 
 pub fn set_default_provider(id: String, service: State<'_, Arc<ProviderService>>) -> AppResult<()> {
     debug!(id = %id, "cmd::set_default_provider");
     Ok(service.set_default(&id)?)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliInstallResult {
+    pub tool_id: String,
+    pub command: String,
+    pub success: bool,
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 /// 配置目录信息
@@ -157,6 +169,37 @@ fn read_config_file_info(file_path: &Path, path: String) -> AppResult<ConfigDirI
         has_credentials: false,
         settings_summary: summary,
         files: env_keys,
+    })
+}
+
+#[tauri::command]
+pub fn install_cli_tool(tool_id: String) -> AppResult<CliInstallResult> {
+    debug!(tool = %tool_id, "cmd::install_cli_tool");
+
+    let (package_name, command_str) = match tool_id.as_str() {
+        "codex" => ("@openai/codex", "npm install -g @openai/codex"),
+        "claude" => (
+            "@anthropic-ai/claude-code",
+            "npm install -g @anthropic-ai/claude-code",
+        ),
+        _ => return Err(format!("不支持的 CLI 工具: {}", tool_id).into()),
+    };
+
+    let output = Command::new("npm")
+        .args(["install", "-g", package_name])
+        .output()
+        .map_err(|e| format!("执行安装命令失败: {}", e))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+
+    Ok(CliInstallResult {
+        tool_id,
+        command: command_str.to_string(),
+        success: output.status.success(),
+        exit_code: output.status.code(),
+        stdout,
+        stderr,
     })
 }
 

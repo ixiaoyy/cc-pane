@@ -37,6 +37,7 @@ export default memo(function Panel({ pane }: PanelProps) {
   const updateTabSession = usePanesStore((s) => s.updateTabSession);
   const reconnectTab = usePanesStore((s) => s.reconnectTab);
   const setTabDisconnected = usePanesStore((s) => s.setTabDisconnected);
+  const setTabLaunchState = usePanesStore((s) => s.setTabLaunchState);
   const markTabPoppedOut = usePanesStore((s) => s.markTabPoppedOut);
   const isTabPoppedOut = usePanesStore((s) => s.isTabPoppedOut);
 
@@ -222,15 +223,25 @@ export default memo(function Panel({ pane }: PanelProps) {
     [pane.id, updateTabSession]
   );
 
-  /** SSH 终端退出时标记 Tab 为断连状态 */
+  /** 会话退出时回写 SSH 断连或编排启动失败状态 */
   const handleSessionExited = useCallback(
-    (tabId: string, _exitCode: number) => {
+    (tabId: string, exitCode: number) => {
       const tab = pane.tabs.find((t) => t.id === tabId);
-      if (tab?.ssh) {
+      if (!tab) return;
+      if (tab.ssh) {
         setTabDisconnected(pane.id, tabId, true);
+        return;
+      }
+      if (tab.orchestratorTaskId && exitCode !== 0) {
+        setTabLaunchState(
+          pane.id,
+          tabId,
+          "failed",
+          `Process exited with code ${exitCode}`,
+        );
       }
     },
-    [pane.id, pane.tabs, setTabDisconnected]
+    [pane.id, pane.tabs, setTabDisconnected, setTabLaunchState]
   );
 
   /** SSH 断线重连：从 Tab 数据重建 session */

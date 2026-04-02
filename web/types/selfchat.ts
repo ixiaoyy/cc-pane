@@ -4,6 +4,8 @@
  * 与 CC-Panes 应用自身对话，通过 ccbook:* skill 操控应用。
  */
 
+import type { SpecSummary } from "./spec";
+
 /** 自我对话会话状态 */
 export type SelfChatStatus = "initializing" | "running" | "exited";
 
@@ -14,4 +16,6 @@ export interface SelfChatSession {
   ptySessionId: string | null;
   status: SelfChatStatus;
   systemPrompt: string | null;
+  startupCommand: string | null;
+  activeSpec: SpecSummary | null;
 }

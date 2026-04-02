@@ -86,9 +86,9 @@ impl Provider {
                 if let Some(ref key) = self.api_key {
                     vars.insert("CODEX_API_KEY".to_string(), key.clone());
                 }
-                if let Some(ref url) = self.base_url {
-                    vars.insert("OPENAI_BASE_URL".to_string(), url.clone());
-                }
+                // Codex CLI 已弃用 OPENAI_BASE_URL 环境变量，且部分 OpenAI-compatible
+                // 网关并不支持 Codex 预期的 /v1/responses 接口。这里先停止注入 base_url，
+                // 避免 SelfChat 继承当前 OpenAI provider 后直接进入 deprecated warning + 404 重连。
             }
         }
 

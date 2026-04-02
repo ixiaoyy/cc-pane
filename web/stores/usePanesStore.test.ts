@@ -373,6 +373,44 @@ describe("usePanesStore", () => {
     });
   });
 
+  describe("addTab", () => {
+    it("有默认空白 tab 时应直接替换而不是追加", () => {
+      const paneId = usePanesStore.getState().rootPane.id;
+      const originalPane = usePanesStore.getState().rootPane as Panel;
+      const originalTabId = originalPane.tabs[0].id;
+
+      usePanesStore.getState().addTab(paneId, {
+        projectId: "proj-1",
+        projectPath: "/tmp/proj1",
+        cliTool: "codex",
+      });
+
+      const paneAfter = usePanesStore.getState().rootPane as Panel;
+      expect(paneAfter.tabs).toHaveLength(1);
+      expect(paneAfter.tabs[0].projectId).toBe("proj-1");
+      expect(paneAfter.tabs[0].id).not.toBe(originalTabId);
+      expect(paneAfter.activeTabId).toBe(paneAfter.tabs[0].id);
+    });
+
+    it("应支持创建时原子写入 sessionId 与编排状态", () => {
+      const paneId = usePanesStore.getState().rootPane.id;
+
+      usePanesStore.getState().addTab(paneId, {
+        projectId: "proj-1",
+        projectPath: "/tmp/proj1",
+        sessionId: "session-123",
+        launchState: "ready",
+        orchestratorTaskId: "task-123",
+      });
+
+      const paneAfter = usePanesStore.getState().rootPane as Panel;
+      const tab = paneAfter.tabs[paneAfter.tabs.length - 1];
+      expect(tab.sessionId).toBe("session-123");
+      expect(tab.launchState).toBe("ready");
+      expect(tab.orchestratorTaskId).toBe("task-123");
+    });
+  });
+
   // ========== 项目打开 ==========
 
   describe("openProjectInPane", () => {
