@@ -118,6 +118,54 @@ const MIGRATIONS: &[Migration] = &[
             ALTER TABLE launch_history ADD COLUMN provider_id TEXT;
         ",
     },
+    Migration {
+        version: 7,
+        description: "terminal_sessions: session restore support",
+        up_sql: "
+            CREATE TABLE IF NOT EXISTS terminal_sessions (
+                session_id TEXT PRIMARY KEY,
+                tab_id TEXT NOT NULL,
+                pane_id TEXT NOT NULL,
+                project_path TEXT NOT NULL,
+                workspace_name TEXT,
+                workspace_path TEXT,
+                provider_id TEXT,
+                cli_tool TEXT NOT NULL DEFAULT 'none',
+                resume_id TEXT,
+                claude_session_id TEXT,
+                ssh_config TEXT,
+                custom_title TEXT,
+                created_at TEXT NOT NULL,
+                saved_at TEXT NOT NULL
+            );
+        ",
+    },
+    Migration {
+        version: 8,
+        description: "task_bindings: orchestration task binding support",
+        up_sql: "
+            CREATE TABLE IF NOT EXISTS task_bindings (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                prompt TEXT,
+                session_id TEXT,
+                todo_id TEXT,
+                project_path TEXT NOT NULL,
+                workspace_name TEXT,
+                cli_tool TEXT NOT NULL DEFAULT 'claude',
+                status TEXT NOT NULL DEFAULT 'pending',
+                progress INTEGER NOT NULL DEFAULT 0,
+                completion_summary TEXT,
+                exit_code INTEGER,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_bindings_status ON task_bindings(status);
+            CREATE INDEX IF NOT EXISTS idx_task_bindings_project ON task_bindings(project_path);
+            CREATE INDEX IF NOT EXISTS idx_task_bindings_session ON task_bindings(session_id);
+        ",
+    },
 ];
 
 /// 数据库连接管理
@@ -140,6 +188,16 @@ impl Database {
             error!(path = %db_path.display(), err = %e, "Failed to open database");
             AppError::from(format!("Failed to open database: {}", e))
         })?;
+
+        // WAL 模式：提升读写并发性能，减少写锁等待
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;",
+        )
+        .map_err(|e| {
+            error!(err = %e, "Failed to set database pragmas");
+            AppError::from(format!("Failed to set database pragmas: {}", e))
+        })?;
+
         Self::run_migrations(&conn)?;
 
         Ok(Self {
@@ -331,6 +389,7 @@ mod tests {
             "todos",
             "todo_subtasks",
             "specs",
+            "terminal_sessions",
             "schema_migrations",
         ];
         for table in &tables {

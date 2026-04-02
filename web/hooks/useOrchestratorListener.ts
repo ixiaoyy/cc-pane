@@ -53,6 +53,7 @@ interface OrchestratorLaunchPayload {
   providerId?: string;
   workspacePath?: string;
   title?: string;
+  resumeId?: string;  // 对应 Rust OrchestratorLaunchEvent.resume_id
   paneId?: string;
   cliTool?: string;
 }
@@ -120,7 +121,8 @@ export function useOrchestratorListener() {
           panesStore.addTab(paneId, {
             projectId,
             projectPath,
-            sessionId,
+            sessionId,           // 后端已创建的 PTY session，避免前端重复创建
+            resumeId: event.payload.resumeId,
             workspaceName,
             providerId,
             workspacePath,

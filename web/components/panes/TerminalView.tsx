@@ -1,7 +1,10 @@
 import { useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from "react";
 import { Terminal, type IDisposable } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { terminalService, historyService } from "@/services";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { writeText as tauriWriteText, readText as tauriReadText } from "@tauri-apps/plugin-clipboard-manager";
+import { terminalService, historyService, sessionRestoreService } from "@/services";
 import { ensureListeners } from "@/services/terminalService";
 import { getErrorMessage } from "@/utils";
 import { shouldTerminalHandleKey, useShortcutsStore, useSettingsStore, usePanesStore } from "@/stores";
@@ -41,6 +44,14 @@ interface TerminalViewProps {
   appendSystemPrompt?: string;
   initialPrompt?: string;
   ssh?: SshConnectionInfo;
+  /** 是否处于恢复模式（重启后标记） */
+  restoring?: boolean;
+  /** 关闭前的 session ID（用于加载输出文件） */
+  savedSessionId?: string;
+  /** 所属 Pane ID（恢复完成后清除标记用） */
+  paneId?: string;
+  /** Tab ID（恢复完成后清除标记用） */
+  tabId?: string;
   onSessionCreated: (sessionId: string) => void;
   onSessionExited?: (exitCode: number) => void;
   /** SSH 断线重连回调，返回新 sessionId（null 表示失败） */
@@ -57,17 +68,21 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
     const terminalRef = useRef<HTMLDivElement>(null);
     const terminalInstanceRef = useRef<Terminal | null>(null);
     const fitAddonRef = useRef<FitAddon | null>(null);
+    const webglAddonRef = useRef<WebglAddon | null>(null);
     const onDataDisposableRef = useRef<IDisposable | null>(null);
     const resizeObserverRef = useRef<ResizeObserver | null>(null);
     const currentSessionIdRef = useRef<string | null>(null);
     const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastSizeRef = useRef<{ cols: number; rows: number } | null>(null);
     const lastContainerSizeRef = useRef<{ width: number; height: number } | null>(null);
+    const wheelHandlerRef = useRef<((e: WheelEvent) => void) | null>(null);
 
     // SSH 断线重连状态
     const isDisconnectedRef = useRef(false);
     const isReconnectingRef = useRef(false);
     const isSshRef = useRef(!!props.ssh);
+    // 延迟恢复标记：非 active Tab 恢复时仅回放输出，待切换到 active 再创建 PTY
+    const deferredRestoreRef = useRef(false);
 
     const onSessionCreatedRef = useRef(props.onSessionCreated);
     const onSessionExitedRef = useRef(props.onSessionExited);
@@ -86,7 +101,7 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
       onReconnectRef.current = props.onReconnect;
     });
 
-    // 清理资源
+    // 清理资源（按顺序：回调 → 定时器 → observer → addon → terminal）
     const cleanup = useCallback(() => {
       if (onDataDisposableRef.current) {
         onDataDisposableRef.current.dispose();
@@ -106,11 +121,35 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
         resizeObserverRef.current = null;
       }
 
+      // 移除 wheel handler
+      if (wheelHandlerRef.current && terminalInstanceRef.current?.element) {
+        terminalInstanceRef.current.element.removeEventListener('wheel', wheelHandlerRef.current);
+        wheelHandlerRef.current = null;
+      }
+
+      // 先 dispose addon，再 dispose terminal
+      const webglToDispose = webglAddonRef.current;
+      const fitToDispose = fitAddonRef.current;
       const termToDispose = terminalInstanceRef.current;
       terminalInstanceRef.current = null;
+      webglAddonRef.current = null;
       fitAddonRef.current = null;
       lastContainerSizeRef.current = null;
 
+      if (webglToDispose) {
+        try {
+          webglToDispose.dispose();
+        } catch {
+          // WebGL addon dispose 可能在上下文丢失时抛错，安全忽略
+        }
+      }
+      if (fitToDispose) {
+        try {
+          fitToDispose.dispose();
+        } catch {
+          // addon dispose 在 DOM 节点已移除时可能抛错，安全忽略
+        }
+      }
       if (termToDispose) {
         try {
           termToDispose.dispose();
@@ -217,13 +256,16 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
 
         if (!isMounted || !terminalRef.current) return;
 
-        const scrollback = useSettingsStore.getState().settings?.terminal?.scrollback ?? 1000;
+        const termSettings = useSettingsStore.getState().settings?.terminal;
+        const scrollback = termSettings?.scrollback ?? 1000;
+        const fontFamily = termSettings?.fontFamily || 'Consolas, "Courier New", "Microsoft YaHei Mono", "Noto Sans Mono CJK SC", "PingFang SC", monospace';
 
         const term = new Terminal({
+          allowProposedApi: true,
           cursorBlink: true,
           fontSize: 14,
           scrollback,
-          fontFamily: 'Consolas, "Courier New", monospace',
+          fontFamily,
           ...(navigator.platform.startsWith('Win') && buildNumber && buildNumber > 0 && {
             windowsPty: {
               backend: 'conpty' as const,
@@ -261,6 +303,26 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
 
         term.open(terminalRef.current);
 
+        // 启用 Unicode 11 宽度表（修复 CJK + emoji 字符宽度计算错误导致的花屏）
+        const unicode11 = new Unicode11Addon();
+        term.loadAddon(unicode11);
+        term.unicode.activeVersion = "11";
+
+        // 尝试启用 WebGL 加速渲染（GPU 加速，CPU 降低 50-70%）
+        // 不可用时（如 WebGL 上下文受限）自动降级到 Canvas2D
+        try {
+          const webgl = new WebglAddon();
+          webgl.onContextLoss(() => {
+            console.warn("[TerminalView] WebGL context lost, falling back to Canvas2D");
+            try { webgl.dispose(); } catch { /* ignore */ }
+            webglAddonRef.current = null;
+          });
+          term.loadAddon(webgl);
+          webglAddonRef.current = webgl;
+        } catch {
+          console.info("[TerminalView] WebGL not available, using Canvas2D renderer");
+        }
+
         // 同步终端聚焦状态，用于控制冲突快捷键的放行
         const textarea = term.textarea;
         if (textarea) {
@@ -277,7 +339,9 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
               const selection = term.getSelection();
               if (selection) {
                 e.preventDefault();
-                navigator.clipboard.writeText(selection).catch(() => {});
+                // Web API 优先，WKWebView 权限拒绝时 fallback 到 Tauri plugin
+                navigator.clipboard.writeText(selection)
+                  .catch(() => tauriWriteText(selection).catch(() => {}));
                 term.clearSelection();
                 return false;
               }
@@ -286,9 +350,10 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
             // Ctrl+V: 显式读取剪贴板粘贴，e.preventDefault() 防止浏览器 paste 事件导致粘贴两次
             if (e.key === 'v' || e.key === 'V') {
               e.preventDefault();
+              // Web API 优先，WKWebView 权限拒绝时 fallback 到 Tauri plugin
               navigator.clipboard.readText()
                 .then((text) => { if (text) term.paste(text); })
-                .catch(() => {});
+                .catch(() => tauriReadText().then((text) => { if (text) term.paste(text); }).catch(() => {}));
               return false;
             }
           }
@@ -355,6 +420,21 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
         });
         observer.observe(terminalRef.current);
 
+        // 替代屏幕模式（vim/codex/less 等全屏 TUI）下：
+        // 鼠标滚轮转方向键，使滚轮能在 alternate buffer 中上下翻页
+        const wheelHandler = (e: WheelEvent) => {
+          if (term.buffer.active.type !== 'alternate') return;
+          e.preventDefault();
+          e.stopPropagation();
+          const lines = Math.max(1, Math.round(Math.abs(e.deltaY) / 40));
+          const arrow = e.deltaY < 0 ? '\x1b[A' : '\x1b[B';
+          if (currentSessionIdRef.current) {
+            terminalService.write(currentSessionIdRef.current, arrow.repeat(lines));
+          }
+        };
+        term.element?.addEventListener('wheel', wheelHandler, { passive: false });
+        wheelHandlerRef.current = wheelHandler;
+
         terminalInstanceRef.current = term;
         fitAddonRef.current = fit;
         resizeObserverRef.current = observer;
@@ -367,6 +447,30 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
           try {
             await ensureListeners();
 
+            // --- 恢复模式：回放历史输出 ---
+            if (props.restoring && props.savedSessionId) {
+              try {
+                const lines = await sessionRestoreService.loadOutput(props.savedSessionId);
+                if (lines && lines.length > 0) {
+                  term.writeln("\x1b[90m--- Session restored ---\x1b[0m");
+                  for (const line of lines) {
+                    term.writeln(line);
+                  }
+                  term.writeln("");
+                }
+              } catch (err) {
+                console.warn("[TerminalView] Failed to load restored output:", err);
+              }
+
+              // 延迟恢复：非 active Tab 仅回放输出，不创建 PTY
+              // 用户切换到此 Tab 时通过 isActive 变化触发 PTY 创建
+              if (!props.isActive) {
+                console.info(`[TerminalView] Deferred restore (not active): ${props.projectPath}`);
+                deferredRestoreRef.current = true;
+                return;
+              }
+            }
+
             let sessionId: string;
             let effectiveResumeId = props.resumeId;
 
@@ -377,7 +481,7 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
             } else {
               // 新建模式
               // 重启恢复时 tab.resumeId 可能是 stale 的，查 session-state.json 获取最新值
-              if ((props.launchClaude || (props.cliTool && props.cliTool !== "none")) && !props.sessionId) {
+              if ((props.launchClaude || (props.cliTool && props.cliTool !== "none")) && !props.sessionId && effectiveResumeId) {
                 try {
                   // hook 写在 workspacePath（如果有），读取时也要对应
                   const statePath = props.workspacePath || props.projectPath;
@@ -432,6 +536,14 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
               }
             }
 
+            // 恢复完成后清理状态和输出文件
+            if (props.restoring && props.paneId && props.tabId) {
+              usePanesStore.getState().clearRestoring(props.paneId, props.tabId);
+              if (props.savedSessionId) {
+                sessionRestoreService.clearOutput(props.savedSessionId).catch(console.error);
+              }
+            }
+
             // 注册输出/退出回调
             await bindSessionCallbacks(sessionId);
             if (!isMounted) {
@@ -479,14 +591,72 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // 激活时重新适配大小 + 聚焦
+    // 激活时重新适配大小 + 聚焦 + 延迟恢复
     useEffect(() => {
       if (props.isActive && fitAddonRef.current) {
-        requestAnimationFrame(() => {
-          fitAddonRef.current?.fit();
-          terminalInstanceRef.current?.focus();
+        // 双重 rAF：第一帧触发 reflow，第二帧确保布局完成后再 fit
+        // 解决 Tab 跨面板拖拽后 display:none→flex 切换时 fit() 计算错误
+        const rafId = requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (!fitAddonRef.current || !terminalInstanceRef.current) return;
+            fitAddonRef.current.fit();
+            terminalInstanceRef.current.focus();
+            // fit 后同步 PTY 尺寸，防止拖拽后 cols/rows 不匹配
+            const { cols, rows } = terminalInstanceRef.current;
+            if (lastSizeRef.current?.cols !== cols || lastSizeRef.current?.rows !== rows) {
+              lastSizeRef.current = { cols, rows };
+              if (currentSessionIdRef.current) {
+                terminalService.resize({
+                  sessionId: currentSessionIdRef.current,
+                  cols,
+                  rows,
+                });
+              }
+            }
+          });
         });
+        return () => cancelAnimationFrame(rafId);
       }
+      // 延迟恢复：用户切换到此 Tab 时创建 PTY
+      if (props.isActive && deferredRestoreRef.current) {
+        deferredRestoreRef.current = false;
+        const term = terminalInstanceRef.current;
+        if (!term || !props.projectPath) return;
+
+        (async () => {
+          try {
+            await ensureListeners();
+            const effectiveResumeId = props.resumeId;
+            console.info(`[TerminalView] Deferred restore: creating PTY for ${props.projectPath}`);
+            const sessionId = await terminalService.createSession({
+              projectPath: props.projectPath,
+              cols: term.cols,
+              rows: term.rows,
+              workspaceName: props.workspaceName,
+              providerId: props.providerId,
+              workspacePath: props.workspacePath,
+              launchClaude: props.launchClaude,
+              cliTool: props.cliTool,
+              resumeId: effectiveResumeId,
+              ssh: props.ssh,
+            });
+            currentSessionIdRef.current = sessionId;
+            onSessionCreatedRef.current(sessionId);
+            // 清理恢复状态
+            if (props.paneId && props.tabId) {
+              usePanesStore.getState().clearRestoring(props.paneId, props.tabId);
+              if (props.savedSessionId) {
+                sessionRestoreService.clearOutput(props.savedSessionId).catch(console.error);
+              }
+            }
+            await bindSessionCallbacks(sessionId);
+          } catch (err) {
+            console.error("[TerminalView] Deferred restore failed:", err);
+            term.writeln(`\x1b[31m--- Failed to restore session: ${getErrorMessage(err)} ---\x1b[0m`);
+          }
+        })();
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [props.isActive]);
 
     return (
