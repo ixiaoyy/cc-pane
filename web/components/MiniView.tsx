@@ -39,40 +39,43 @@ export default function MiniView() {
   }
 
   function handleRestore() {
-    exitMiniMode();
+    void exitMiniMode();
   }
 
   function startDrag() {
     if (!isTauriReady()) return;
-    getCurrentWindow().startDragging();
+    void getCurrentWindow().startDragging();
   }
 
   return (
     <div
-      className="h-full flex flex-col select-none cursor-grab overflow-hidden"
+      className="h-full flex flex-col select-none overflow-hidden"
       style={{
         background: "var(--app-glass-bg)",
         backdropFilter: "blur(var(--app-glass-blur-sm))",
         WebkitBackdropFilter: "blur(var(--app-glass-blur-sm))",
       }}
-      onMouseDown={startDrag}
     >
       {/* 标题栏 */}
       <div
-        className="flex justify-between items-center px-2 py-1 shrink-0"
+        className="flex justify-between items-center px-2 py-1 shrink-0 cursor-grab"
         style={{ background: "var(--app-glass-bg-heavy)", borderBottom: "1px solid var(--app-glass-border)" }}
+        onMouseDown={startDrag}
       >
         <span className="text-[11px] font-semibold" style={{ color: "var(--app-text-primary)" }}>
           CC-Panes
         </span>
         <div className="flex gap-0.5">
           <button
-            className="flex items-center justify-center w-[18px] h-[18px] rounded-[3px] border-none cursor-pointer transition-all"
+            className="flex items-center justify-center w-[18px] h-[18px] rounded-[3px] border-none cursor-pointer transition-all hover:bg-[var(--app-hover)]"
             style={{
               background: "transparent",
               color: isPinned ? "var(--app-accent)" : "var(--app-text-secondary)",
             }}
-            onClick={(e) => { e.stopPropagation(); togglePin(); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              void togglePin();
+            }}
             title={isPinned ? t("miniUnpin") : t("miniPin")}
           >
             <Pin size={10} className={isPinned ? "rotate-45" : ""} />
@@ -80,7 +83,10 @@ export default function MiniView() {
           <button
             className="flex items-center justify-center w-[18px] h-[18px] rounded-[3px] border-none cursor-pointer transition-all hover:bg-[var(--app-hover)]"
             style={{ background: "transparent", color: "var(--app-text-secondary)" }}
-            onClick={(e) => { e.stopPropagation(); handleRestore(); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleRestore();
+            }}
             title={t("miniRestore")}
           >
             <Maximize2 size={10} />
@@ -95,7 +101,10 @@ export default function MiniView() {
             key={tab.id}
             className="flex items-center gap-1 px-1.5 py-1 rounded cursor-pointer transition-colors hover:bg-[var(--app-active-bg)]"
             style={{ background: "var(--app-hover)" }}
-            onDoubleClick={(e) => { e.stopPropagation(); handleRestore(); }}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              handleRestore();
+            }}
           >
             <StatusIndicator status={getStatus(tab.sessionId)} size={8} />
             <span className="text-[10px] overflow-hidden text-ellipsis whitespace-nowrap" style={{ color: "var(--app-text-secondary)" }}>

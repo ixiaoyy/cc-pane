@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "cc-panes"
-version = "0.9.32"
+version = "0.9.35"
 dependencies = [
  "anyhow",
  "axum",

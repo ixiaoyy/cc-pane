@@ -492,6 +492,13 @@ function MainApp() {
       const effectiveCliTool = opts.cliTool ?? (resumeId ? defaultTool : undefined);
       const launchClaude = effectiveCliTool !== undefined && effectiveCliTool !== "none";
       const projectId = `proj-${crypto.randomUUID()}`;
+      const activityState = useActivityBarStore.getState();
+      if (activityState.appViewMode !== "panes") {
+        activityState.setAppViewMode("panes");
+      }
+      if (activityState.activeView === "explorer" && activityState.sidebarVisible) {
+        activityState.setSidebarVisible(false);
+      }
       openProject({ projectId, projectPath: path, resumeId, workspaceName, providerId, workspacePath, cliTool: effectiveCliTool, ssh, wsl, machineName });
       const name = path.split(/[/\\]/).pop() || path;
 
@@ -725,6 +732,15 @@ function MainApp() {
                     <FileEditorPanel />
                   </div>
                 </>
+              ) : activeView === "explorer" && sidebarVisible ? (
+                /* Explorer 模式：优先展示工作区浏览，不再额外渲染空白面板 */
+                <div className="flex-1 overflow-hidden" style={{ background: "var(--app-panel-bg)" }}>
+                  <Sidebar
+                    activeView={activeView}
+                    onOpenTerminal={handleOpenTerminal}
+                    stretch
+                  />
+                </div>
               ) : (
                 <>
                   {/* 侧边栏 */}

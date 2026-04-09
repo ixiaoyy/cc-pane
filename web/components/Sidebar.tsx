@@ -32,11 +32,13 @@ import type { OpenTerminalOptions } from "@/types";
 interface SidebarProps {
   activeView: ActivityView;
   onOpenTerminal: (opts: OpenTerminalOptions) => void;
+  stretch?: boolean;
 }
 
 export default function Sidebar({
   activeView,
   onOpenTerminal,
+  stretch = false,
 }: SidebarProps) {
   const loadWorkspaces = useWorkspacesStore((s) => s.load);
   const loadProviders = useProvidersStore((s) => s.loadProviders);
@@ -105,7 +107,7 @@ export default function Sidebar({
       ref={sidebarRef}
       className="sidebar relative z-10 flex flex-row overflow-hidden"
       style={{
-        width: sidebarWidth,
+        width: stretch ? "100%" : sidebarWidth,
         height: "100%",
         background: "var(--app-sidebar-bg)",
         borderRight: "1px solid var(--app-border)",
@@ -140,10 +142,12 @@ export default function Sidebar({
       </div>
 
       {/* 右边界 resize sash */}
-      <div
-        className="splitview-sash vertical"
-        onPointerDown={handleResizePointerDown}
-      />
+      {!stretch && (
+        <div
+          className="splitview-sash vertical"
+          onPointerDown={handleResizePointerDown}
+        />
+      )}
     </div>
   );
 }

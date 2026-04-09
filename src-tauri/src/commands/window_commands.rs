@@ -75,11 +75,12 @@ pub fn set_decorations(window: WebviewWindow, decorations: bool) -> AppResult<()
 #[tauri::command]
 pub fn enter_mini_mode(window: WebviewWindow) -> AppResult<()> {
     debug!("cmd::enter_mini_mode");
+    window.unmaximize().map_err(|e| e.to_string())?;
+    window.set_decorations(false).map_err(|e| e.to_string())?;
     window
         .set_size(LogicalSize::new(320.0, 200.0))
         .map_err(|e| e.to_string())?;
     window.set_always_on_top(true).map_err(|e| e.to_string())?;
-    window.set_decorations(false).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -88,9 +89,13 @@ pub fn enter_mini_mode(window: WebviewWindow) -> AppResult<()> {
 pub fn exit_mini_mode(window: WebviewWindow, width: f64, height: f64) -> AppResult<()> {
     debug!("cmd::exit_mini_mode");
     window.set_always_on_top(false).map_err(|e| e.to_string())?;
+    window.set_decorations(true).map_err(|e| e.to_string())?;
+    window.unminimize().map_err(|e| e.to_string())?;
     window
         .set_size(LogicalSize::new(width, height))
         .map_err(|e| e.to_string())?;
+    window.show().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())?;
     Ok(())
 }
 

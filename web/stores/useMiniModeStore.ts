@@ -23,10 +23,13 @@ export const useMiniModeStore = create<MiniModeState>((set, get) => ({
       const win = getCurrentWindow();
       const factor = await win.scaleFactor();
       const physicalSize = await win.innerSize();
-      set({
-        savedWidth: physicalSize.width / factor,
-        savedHeight: physicalSize.height / factor,
-      });
+      const isMiniMode = get().isMiniMode;
+      if (!isMiniMode) {
+        set({
+          savedWidth: physicalSize.width / factor,
+          savedHeight: physicalSize.height / factor,
+        });
+      }
 
       await invoke("enter_mini_mode");
       set({ isMiniMode: true });
@@ -37,10 +40,11 @@ export const useMiniModeStore = create<MiniModeState>((set, get) => ({
 
   exitMiniMode: async () => {
     try {
+      if (!isTauriReady()) return;
       const { savedWidth, savedHeight } = get();
       await invoke("exit_mini_mode", {
-        width: savedWidth,
-        height: savedHeight,
+        width: Math.max(savedWidth, 900),
+        height: Math.max(savedHeight, 640),
       });
       set({ isMiniMode: false });
     } catch (e) {
