@@ -227,9 +227,6 @@ impl CliToolAdapter for CodexAdapter {
 
         let (command, mut args) = resolve_command_for_spawn(&path);
 
-        // 默认使用 full-auto 模式
-        args.push("--full-auto".to_string());
-
         // Resume: codex resume <id>
         if let Some(ref rid) = ctx.resume_id {
             args.push("resume".to_string());

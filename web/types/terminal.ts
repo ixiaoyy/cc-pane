@@ -28,6 +28,43 @@ export interface CliToolCapabilities {
 
 export type TerminalLaunchState = "idle" | "launching" | "ready" | "failed";
 
+/** WSL 启动信息 */
+export interface WslLaunchInfo {
+  remotePath: string;
+  distro?: string;
+}
+
+export type TerminalPaneNode = TerminalPaneLeaf | TerminalPaneSplit;
+
+export interface TerminalPaneLeaf {
+  type: "leaf";
+  id: string;
+  sessionId: string | null;
+  resumeId?: string;
+  workspaceName?: string;
+  providerId?: string;
+  workspacePath?: string;
+  launchClaude?: boolean;
+  cliTool?: CliTool;
+  ssh?: import("./workspace").SshConnectionInfo;
+  wsl?: WslLaunchInfo;
+  machineName?: string;
+  disconnected?: boolean;
+  restoring?: boolean;
+  savedSessionId?: string;
+  orchestratorTaskId?: string;
+  launchState?: TerminalLaunchState;
+  launchError?: string;
+}
+
+export interface TerminalPaneSplit {
+  type: "split";
+  id: string;
+  direction: "horizontal" | "vertical";
+  children: TerminalPaneNode[];
+  sizes: number[];
+}
+
 /** 通用标签 */
 export interface Tab {
   id: string;
@@ -35,7 +72,7 @@ export interface Tab {
   contentType: "terminal" | "mcp-config" | "skill-manager" | "memory-manager" | "file-explorer" | "editor";
   projectId: string;
   projectPath: string;
-  sessionId: string | null; // 终端特有，其他类型可忽略
+  sessionId: string | null;
   pinned?: boolean;
   minimized?: boolean;
   resumeId?: string; // Claude resume 会话 ID
@@ -48,6 +85,7 @@ export interface Tab {
   dirty?: boolean; // 是否有未保存修改
   reclaimKey?: number; // 回收时递增，作为 React key 触发 remount
   ssh?: import("./workspace").SshConnectionInfo; // SSH 远程连接信息
+  wsl?: WslLaunchInfo; // WSL 远程启动信息
   machineName?: string; // SSH 机器名称（用于 Tab 标题显示）
   disconnected?: boolean; // SSH 终端断连状态（用于显示重连 UI）
   orchestratorTaskId?: string; // 编排器任务 ID（用于回写启动状态）
@@ -55,6 +93,8 @@ export interface Tab {
   launchError?: string; // 启动失败原因
   restoring?: boolean; // 是否正在恢复中（重启后标记，恢复完成后清除）
   savedSessionId?: string; // 关闭前的 session ID（用于加载输出文件）
+  terminalRootPane?: TerminalPaneNode; // 终端分屏根节点
+  activeTerminalPaneId?: string; // 当前激活的终端子 pane
 }
 
 /** 终端会话状态 */
@@ -81,9 +121,10 @@ export interface CreateSessionRequest {
   appendSystemPrompt?: string;
   initialPrompt?: string;
   ssh?: import("./workspace").SshConnectionInfo;
+  wsl?: WslLaunchInfo;
 }
 
-/** 打开终端的选项（Commit A 对象参数 + Commit B SSH 扩展） */
+/** 打开终端的选项 */
 export interface OpenTerminalOptions {
   path: string;
   workspaceName?: string;
@@ -92,6 +133,7 @@ export interface OpenTerminalOptions {
   cliTool?: CliTool;
   resumeId?: string;
   ssh?: import("./workspace").SshConnectionInfo;
+  wsl?: WslLaunchInfo;
   machineName?: string;
 }
 

@@ -38,6 +38,7 @@ import {
   useActivityBarStore,
   useWorkspacesStore,
   useResourceStatsStore,
+  useEnvironmentStore,
 } from "@/stores";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useTodoReminders } from "@/hooks/useTodoReminders";
@@ -225,6 +226,7 @@ function MainApp() {
       }
       useTerminalStatusStore.getState().init();
       useResourceStatsStore.getState().init();
+      useEnvironmentStore.getState().init();
       // 应用启动后静默检查更新（仅写入 store，不弹窗）
       checkUpdateSilent().catch(console.error);
       // [暂时禁用] macOS 下 Dialog 按钮不可点击，暂停 onboarding 引导
@@ -315,6 +317,7 @@ function MainApp() {
 
   // 监听 Rust 侧 popup 窗口关闭通知（on_window_event 发射）
   useEffect(() => {
+    if (!isTauriReady()) return;
     let cancelled = false;
     let unlisten: (() => void) | null = null;
     listen<string>("popup-window-closing", (e) => {
@@ -343,6 +346,7 @@ function MainApp() {
 
   // Fallback: 监听 popup 窗口销毁事件，防止 reclaim 事件丢失
   useEffect(() => {
+    if (!isTauriReady()) return;
     let cancelled = false;
     let unlisten: (() => void) | null = null;
     listen<{ label: string }>("tauri://window-destroyed", (e) => {
@@ -482,13 +486,13 @@ function MainApp() {
   // 打开终端
   const handleOpenTerminal = useCallback(
     (opts: OpenTerminalOptions) => {
-      const { path, workspaceName, providerId, workspacePath, resumeId, ssh, machineName } = opts;
+      const { path, workspaceName, providerId, workspacePath, resumeId, ssh, wsl, machineName } = opts;
       // 兼容：如果有 resumeId 但没有指定 cliTool，跟随全局默认设置
       const defaultTool = useSettingsStore.getState().settings?.general.defaultCliTool ?? "codex";
       const effectiveCliTool = opts.cliTool ?? (resumeId ? defaultTool : undefined);
       const launchClaude = effectiveCliTool !== undefined && effectiveCliTool !== "none";
       const projectId = `proj-${crypto.randomUUID()}`;
-      openProject({ projectId, projectPath: path, resumeId, workspaceName, providerId, workspacePath, cliTool: effectiveCliTool, ssh, machineName });
+      openProject({ projectId, projectPath: path, resumeId, workspaceName, providerId, workspacePath, cliTool: effectiveCliTool, ssh, wsl, machineName });
       const name = path.split(/[/\\]/).pop() || path;
 
       // SSH 项目：launchCwd 用 display path
@@ -624,6 +628,9 @@ function MainApp() {
         workspaceName: pendingLaunch.workspaceName,
         providerId: pendingLaunch.providerId,
         workspacePath: pendingLaunch.workspacePath,
+        ssh: pendingLaunch.ssh,
+        wsl: pendingLaunch.wsl,
+        machineName: pendingLaunch.machineName,
         cliTool: defaultTool,
       });
       clearPendingLaunch();
@@ -714,7 +721,7 @@ function MainApp() {
                       onOpenTerminal={handleOpenTerminal}
                     />
                   )}
-                  <div className="flex-1 overflow-hidden bg-transparent p-1.5">
+                  <div className="flex-1 overflow-hidden p-1.5" style={{ background: "var(--app-panel-bg)" }}>
                     <FileEditorPanel />
                   </div>
                 </>
@@ -728,7 +735,7 @@ function MainApp() {
                     />
                   )}
                   {/* 面板区域 */}
-                  <div className="flex-1 overflow-hidden bg-transparent p-1.5">
+                  <div className="flex-1 overflow-hidden p-1.5" style={{ background: "var(--app-panel-bg)" }}>
                     <DndPaneProvider>
                       <PaneContainer pane={rootPane} />
                     </DndPaneProvider>

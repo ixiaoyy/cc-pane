@@ -4,7 +4,7 @@ import { openPath } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
 import {
   Folder, Trash2, Plus, Pencil, Clock, Globe,
-  FolderOpen, Terminal, GitBranch, Copy, Files, FileText,
+  FolderOpen, Terminal, GitBranch, Copy, Files, FileText, MonitorSmartphone,
 } from "lucide-react";
 import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger,
@@ -13,8 +13,17 @@ import {
 import { useProvidersStore, useDialogStore, useSshMachinesStore } from "@/stores";
 import { specService } from "@/services/specService";
 import { useCliTools } from "@/hooks/useCliTools";
-import { getProjectName } from "@/utils";
+import {
+  detectAppPlatform,
+  getWorkspaceLaunchIssueKey,
+  getWorkspaceLaunchIssueValues,
+  getWorkspaceDefaultEnvironment,
+  getProjectName,
+  getWorkspaceProjectKind,
+  resolveWorkspaceProjectLaunchOptions,
+} from "@/utils";
 import type { Workspace, WorkspaceProject, OpenTerminalOptions, SpecEntry, SshConnectionInfo } from "@/types";
+import { getCompatibleCliTool } from "@/types/provider";
 
 interface ProjectListViewProps {
   projects: WorkspaceProject[];
@@ -24,6 +33,7 @@ interface ProjectListViewProps {
   onRemoveProject: (ws: Workspace, project: WorkspaceProject) => void;
   onSetProjectAlias: (ws: Workspace, project: WorkspaceProject) => void;
   onImportProject: (ws: Workspace) => void;
+  onMigrateProject: (ws: Workspace, project: WorkspaceProject) => void;
   onOpenWorktreeManager: (project: WorkspaceProject, ws: Workspace) => void;
   onOpenInFileBrowser?: (path: string) => void;
 }
@@ -46,21 +56,32 @@ function getRelativePath(projectPath: string, wsPath?: string | null): string {
   return parts.pop() || projectPath;
 }
 
+function projectBadgeClassName(kind: "local" | "wsl" | "ssh"): string {
+  switch (kind) {
+    case "local":
+      return "text-[9px] px-1.5 py-0.5 rounded-full font-medium bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-500/20 dark:text-slate-300 dark:border-slate-500/30";
+    case "wsl":
+      return "text-[9px] px-1.5 py-0.5 rounded-full font-medium bg-amber-100 text-amber-700 border border-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-500/30";
+    case "ssh":
+      return "text-[9px] px-1.5 py-0.5 rounded-full font-medium bg-cyan-100 text-cyan-700 border border-cyan-200 dark:bg-cyan-500/20 dark:text-cyan-300 dark:border-cyan-500/30";
+  }
+}
+
+
 export default function ProjectListView({
   projects, ws, gitBranches,
   onOpenTerminal, onRemoveProject, onSetProjectAlias,
-  onImportProject, onOpenWorktreeManager, onOpenInFileBrowser,
+  onImportProject, onMigrateProject, onOpenWorktreeManager, onOpenInFileBrowser,
 }: ProjectListViewProps) {
   const { t } = useTranslation(["sidebar", "common", "spec"]);
   const providerList = useProvidersStore((s) => s.providers);
-  // 订阅 machines + findByConnection，确保 machines 变化时组件重渲染
   const sshMachines = useSshMachinesStore((s) => s.machines);
-  const findMachine = useSshMachinesStore((s) => s.findByConnection);
-  void sshMachines; // 仅用于触发重渲染，实际查找通过 findByConnection
   const { tools: cliTools } = useCliTools();
   const onOpenHistory = useDialogStore((s) => s.openLocalHistory);
   const onOpenTodo = useDialogStore((s) => s.openTodo);
   const [projectSpecs, setProjectSpecs] = useState<Record<string, SpecEntry[]>>({});
+  const isWindows = detectAppPlatform() === "windows";
+  const defaultEnvironment = getWorkspaceDefaultEnvironment(ws);
 
   const handleLoadSpecs = useCallback(async (projectPath: string) => {
     try {
@@ -110,18 +131,52 @@ export default function ProjectListView({
     }
   }, [t]);
 
+  const formatLaunchIssue = useCallback((
+    issue: NonNullable<ReturnType<typeof resolveWorkspaceProjectLaunchOptions>["issue"]>,
+  ) => {
+    return t(getWorkspaceLaunchIssueKey(issue), {
+      ...getWorkspaceLaunchIssueValues(issue),
+      defaultValue: {
+        local_path_missing: "Local launch requires a workspace path or a local project.",
+        wsl_unsupported: "WSL is only available on Windows.",
+        wsl_path_missing: "WSL launch requires a remote path.",
+        wsl_local_path_missing: "WSL launch requires a local anchor path or a WSL project.",
+        ssh_machine_missing: "SSH launch requires a selected machine.",
+        ssh_machine_not_found: "The saved SSH machine could not be found: {{machineId}}",
+        ssh_path_missing: "SSH launch requires a remote path.",
+      }[issue.code],
+    });
+  }, [t]);
+
   return (
     <div className="pl-4 pr-1 pb-2 flex flex-col gap-0.5">
       {projects.map((project) => {
         const isSsh = !!project.ssh;
+        const projectKind = getWorkspaceProjectKind(project);
         const displayName = project.alias || (isSsh ? getSshDisplayName(project.ssh!) : getProjectName(project.path));
-        const sshMachine = isSsh ? findMachine(project.ssh!.host, project.ssh!.port, project.ssh!.user) : undefined;
-        const terminalOpts: OpenTerminalOptions = {
-          path: project.path,
-          workspaceName: ws.name,
-          providerId: ws.providerId,
-          ssh: project.ssh,
-          machineName: sshMachine?.name ?? project.alias,
+        const launchProject = (
+          cliTool?: OpenTerminalOptions["cliTool"],
+          providerId?: string,
+          environment?: typeof defaultEnvironment,
+        ) => {
+          const { options, issue } = resolveWorkspaceProjectLaunchOptions({
+            workspace: ws,
+            project,
+            cliTool,
+            providerId,
+            environment,
+            machines: sshMachines,
+          });
+          if (!options || issue) {
+            toast.error(
+              formatLaunchIssue(issue ?? {
+                environment: environment ?? defaultEnvironment,
+                code: "local_path_missing",
+              }),
+            );
+            return;
+          }
+          onOpenTerminal(options);
         };
         return (
         <div key={project.id}>
@@ -129,7 +184,7 @@ export default function ProjectListView({
             <ContextMenuTrigger asChild>
               <div
                 className="flex items-center gap-1.5 px-2 py-1.5 cursor-pointer rounded-lg transition-all text-[var(--app-text-secondary)] hover:bg-[var(--app-hover)] hover:text-[var(--app-text-primary)]"
-                onDoubleClick={() => isSsh ? onOpenTerminal(terminalOpts) : onOpenInFileBrowser?.(project.path)}
+                onDoubleClick={() => isSsh ? launchProject() : onOpenInFileBrowser?.(project.path)}
               >
                 {isSsh
                   ? <Globe size={14} className="shrink-0" style={{ color: "var(--app-accent)" }} />
@@ -141,38 +196,35 @@ export default function ProjectListView({
                     {gitBranches[project.path]}
                   </span>
                 )}
-                {isSsh && (
-                  <span className="text-[9px] px-1.5 py-0.5 rounded-full font-medium bg-cyan-100 text-cyan-700 border border-cyan-200 dark:bg-cyan-500/20 dark:text-cyan-300 dark:border-cyan-500/30">
-                    SSH
-                  </span>
-                )}
+                <span className={projectBadgeClassName(projectKind)}>
+                  {projectKind.toUpperCase()}
+                </span>
               </div>
             </ContextMenuTrigger>
             <ContextMenuContent className="w-48">
-              <ContextMenuItem onClick={() => onOpenTerminal(terminalOpts)}>
+              <ContextMenuItem onClick={() => launchProject()}>
                 <Terminal /> {t("openTerminal")}
               </ContextMenuItem>
               {/* CLI 工具（动态渲染） */}
-              {cliTools.map((tool) =>
-                tool.id === "claude" ? (
+              {cliTools.map((tool) => {
+                const compatibleProviders = providerList.filter(
+                  (provider) => getCompatibleCliTool(provider.providerType) === tool.id,
+                );
+
+                return tool.id !== "codex" && compatibleProviders.length > 0 ? (
                   <ContextMenuSub key={tool.id}>
                     <ContextMenuSubTrigger>
                       <Terminal /> {tool.displayName}
                     </ContextMenuSubTrigger>
                     <ContextMenuSubContent className="w-48">
-                      <ContextMenuItem onClick={() => onOpenTerminal({ ...terminalOpts, workspacePath: ws.path, cliTool: tool.id })}>
-                        {t("useWorkspaceProvider")}
-                        {ws.providerId && providerList.find(p => p.id === ws.providerId) && (
-                          <span className="ml-auto text-[10px] opacity-60">
-                            {providerList.find(p => p.id === ws.providerId)?.name}
-                          </span>
-                        )}
+                      <ContextMenuItem onClick={() => launchProject(tool.id)}>
+                        {`（${t("default", { ns: "common", defaultValue: "默认" })}）`}
                       </ContextMenuItem>
-                      {providerList.length > 0 && <ContextMenuSeparator />}
-                      {providerList.map((p) => (
+                      {compatibleProviders.length > 0 && <ContextMenuSeparator />}
+                      {compatibleProviders.map((p) => (
                         <ContextMenuItem
                           key={p.id}
-                          onClick={() => onOpenTerminal({ ...terminalOpts, providerId: p.id, workspacePath: ws.path, cliTool: tool.id })}
+                          onClick={() => launchProject(tool.id, p.id)}
                         >
                           {p.name}
                         </ContextMenuItem>
@@ -180,11 +232,11 @@ export default function ProjectListView({
                     </ContextMenuSubContent>
                   </ContextMenuSub>
                 ) : (
-                  <ContextMenuItem key={tool.id} onClick={() => onOpenTerminal({ ...terminalOpts, workspacePath: ws.path, cliTool: tool.id })}>
+                  <ContextMenuItem key={tool.id} onClick={() => launchProject(tool.id)}>
                     <Terminal /> {tool.displayName}
                   </ContextMenuItem>
-                )
-              )}
+                );
+              })}
               {/* 本地项目专有菜单项 */}
               {!isSsh && (
                 <>
@@ -211,6 +263,11 @@ export default function ProjectListView({
                   <ContextMenuItem onClick={() => onOpenWorktreeManager(project, ws)}>
                     <GitBranch /> {t("worktreeManager")}
                   </ContextMenuItem>
+                  {isWindows && (
+                    <ContextMenuItem onClick={() => onMigrateProject(ws, project)}>
+                      <MonitorSmartphone /> Migrate To WSL
+                    </ContextMenuItem>
+                  )}
                   <ContextMenuSeparator />
                   {/* Spec */}
                   <ContextMenuItem onClick={() => handleNewSpec(project.path)}>

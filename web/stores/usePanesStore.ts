@@ -4,6 +4,7 @@ import { immer } from "zustand/middleware/immer";
 import { useEditorTabsStore } from "./useEditorTabsStore";
 import { useActivityBarStore } from "./useActivityBarStore";
 import { terminalService, ensureListeners } from "@/services/terminalService";
+import { devDebugLog } from "@/utils/devLogger";
 import type {
   PaneNode,
   Panel,
@@ -12,6 +13,10 @@ import type {
   SplitDirection,
   CliTool,
   SshConnectionInfo,
+  WslLaunchInfo,
+  TerminalPaneNode,
+  TerminalPaneLeaf,
+  TerminalPaneSplit,
 } from "@/types";
 
 // 生成唯一 ID
@@ -22,15 +27,13 @@ function generateId(prefix: string): string {
 // 创建新的面板
 function createPanel(tab?: Tab): Panel {
   const id = generateId("pane");
-  const defaultTab: Tab = tab || {
-    id: generateId("tab"),
-    title: "Terminal",
-    contentType: "terminal",
+  const defaultTab: Tab = tab || createTab({
     projectId: "",
     projectPath: "",
     sessionId: null,
     launchState: "idle",
-  };
+    customTitle: "Terminal",
+  });
   return {
     type: "panel",
     id,
@@ -39,7 +42,6 @@ function createPanel(tab?: Tab): Panel {
   };
 }
 
-// 创建新标签（对象参数）
 interface CreateTabOptions {
   projectId: string;
   projectPath: string;
@@ -54,6 +56,7 @@ interface CreateTabOptions {
   launchError?: string;
   orchestratorTaskId?: string;
   ssh?: SshConnectionInfo;
+  wsl?: WslLaunchInfo;
   machineName?: string;
 }
 
@@ -72,6 +75,7 @@ function createTab(opts: CreateTabOptions): Tab {
     launchError,
     orchestratorTaskId,
     ssh,
+    wsl,
     machineName,
   } = opts;
   let title: string;
@@ -80,9 +84,11 @@ function createTab(opts: CreateTabOptions): Tab {
   } else {
     const name = projectPath.split(/[/\\]/).pop() || "Terminal";
     if (ssh) {
-      // 优先使用 machineName，否则回退到 [SSH]
       const label = machineName || "SSH";
       title = `[${label}] ${name}`;
+    } else if (wsl && cliTool && cliTool !== "none") {
+      const toolLabel = cliTool.charAt(0).toUpperCase() + cliTool.slice(1);
+      title = `${name} (${toolLabel} WSL)`;
     } else if (cliTool && cliTool !== "none") {
       const toolLabel = cliTool.charAt(0).toUpperCase() + cliTool.slice(1);
       title = `${name} (${toolLabel})`;
@@ -94,12 +100,9 @@ function createTab(opts: CreateTabOptions): Tab {
       title = name;
     }
   }
-  return {
-    id: generateId("tab"),
-    title,
-    contentType: "terminal",
-    projectId,
-    projectPath,
+  const terminalLeaf: TerminalPaneLeaf = {
+    type: "leaf",
+    id: generateId("terminal-pane"),
     sessionId: sessionId ?? null,
     resumeId,
     workspaceName,
@@ -108,14 +111,141 @@ function createTab(opts: CreateTabOptions): Tab {
     cliTool,
     launchClaude: (cliTool && cliTool !== "none") || undefined,
     ssh,
+    wsl,
     machineName,
     launchState: launchState ?? "idle",
     launchError,
     orchestratorTaskId,
   };
+
+  return {
+    id: generateId("tab"),
+    title,
+    contentType: "terminal",
+    projectId,
+    projectPath,
+    sessionId: terminalLeaf.sessionId,
+    resumeId: terminalLeaf.resumeId,
+    workspaceName: terminalLeaf.workspaceName,
+    providerId: terminalLeaf.providerId,
+    workspacePath: terminalLeaf.workspacePath,
+    cliTool: terminalLeaf.cliTool,
+    launchClaude: terminalLeaf.launchClaude,
+    ssh: terminalLeaf.ssh,
+    wsl: terminalLeaf.wsl,
+    machineName: terminalLeaf.machineName,
+    terminalRootPane: terminalLeaf,
+    activeTerminalPaneId: terminalLeaf.id,
+  };
 }
 
-// 递归查找面板
+function cloneTerminalLeaf(source: TerminalPaneLeaf): TerminalPaneLeaf {
+  return {
+    ...source,
+    id: generateId("terminal-pane"),
+    sessionId: null,
+    disconnected: false,
+    restoring: false,
+    savedSessionId: undefined,
+  };
+}
+
+function findTerminalPane(node: TerminalPaneNode, paneId: string): TerminalPaneNode | null {
+  if (node.id === paneId) return node;
+  if (node.type === "split") {
+    for (const child of node.children) {
+      const found = findTerminalPane(child, paneId);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function findTerminalPaneParent(
+  node: TerminalPaneNode,
+  paneId: string,
+  parent: TerminalPaneSplit | null = null
+): { parent: TerminalPaneSplit | null; index: number } | null {
+  if (node.id === paneId) {
+    return { parent, index: parent ? parent.children.indexOf(node) : -1 };
+  }
+  if (node.type === "split") {
+    for (let i = 0; i < node.children.length; i += 1) {
+      const result = findTerminalPaneParent(node.children[i], paneId, node);
+      if (result) return result;
+    }
+  }
+  return null;
+}
+
+function collectTerminalLeaves(node?: TerminalPaneNode): TerminalPaneLeaf[] {
+  if (!node) return [];
+  if (node.type === "leaf") return [node];
+  return node.children.flatMap(collectTerminalLeaves);
+}
+
+function syncTabTerminalState(tab: Tab): void {
+  if (tab.contentType !== "terminal") return;
+
+  if (!tab.terminalRootPane) {
+    const fallbackLeaf: TerminalPaneLeaf = {
+      type: "leaf",
+      id: generateId("terminal-pane"),
+      sessionId: tab.sessionId ?? null,
+      resumeId: tab.resumeId,
+      workspaceName: tab.workspaceName,
+      providerId: tab.providerId,
+      workspacePath: tab.workspacePath,
+      cliTool: tab.cliTool,
+      launchClaude: tab.launchClaude,
+      ssh: tab.ssh,
+      wsl: tab.wsl,
+      machineName: tab.machineName,
+      disconnected: tab.disconnected,
+      restoring: tab.restoring,
+      savedSessionId: tab.savedSessionId,
+      orchestratorTaskId: tab.orchestratorTaskId,
+      launchState: tab.launchState,
+      launchError: tab.launchError,
+    };
+    tab.terminalRootPane = fallbackLeaf;
+    tab.activeTerminalPaneId = fallbackLeaf.id;
+  }
+
+  const leaves = collectTerminalLeaves(tab.terminalRootPane);
+  if (leaves.length === 0) return;
+
+  const activeLeaf =
+    (tab.activeTerminalPaneId
+      ? leaves.find((leaf) => leaf.id === tab.activeTerminalPaneId)
+      : null) ?? leaves[0];
+
+  tab.activeTerminalPaneId = activeLeaf.id;
+  tab.sessionId = activeLeaf.sessionId;
+  tab.resumeId = activeLeaf.resumeId;
+  tab.workspaceName = activeLeaf.workspaceName;
+  tab.providerId = activeLeaf.providerId;
+  tab.workspacePath = activeLeaf.workspacePath;
+  tab.cliTool = activeLeaf.cliTool;
+  tab.launchClaude = activeLeaf.launchClaude;
+  tab.ssh = activeLeaf.ssh;
+  tab.wsl = activeLeaf.wsl;
+  tab.machineName = activeLeaf.machineName;
+  tab.disconnected = activeLeaf.disconnected;
+  tab.orchestratorTaskId = activeLeaf.orchestratorTaskId;
+  tab.launchState = activeLeaf.launchState;
+  tab.launchError = activeLeaf.launchError;
+  tab.restoring = activeLeaf.restoring;
+  tab.savedSessionId = activeLeaf.savedSessionId;
+}
+
+function findTabLocation(rootPane: PaneNode, tabId: string): { panel: Panel; tab: Tab } | null {
+  for (const panel of collectPanels(rootPane)) {
+    const tab = panel.tabs.find((item) => item.id === tabId);
+    if (tab) return { panel, tab };
+  }
+  return null;
+}
 function findPane(node: PaneNode, paneId: string): PaneNode | null {
   if (node.id === paneId) return node;
   if (node.type === "split") {
@@ -145,13 +275,55 @@ function findParent(
   return null;
 }
 
-// 获取所有面板（扁平化）
+// Flatten all panels in the pane tree.
 function collectPanels(node: PaneNode): Panel[] {
   if (node.type === "panel") return [node];
   return node.children.flatMap(collectPanels);
 }
 
-/** 已关闭标签的快照（用于恢复） */
+function normalizePaneTree(root: PaneNode): PaneNode {
+  if (root.type === "panel") return root;
+
+  root.children = root.children.map((child) => normalizePaneTree(child));
+
+  if (root.children.length === 0) {
+    return createPanel();
+  }
+
+  if (root.children.length === 1) {
+    return root.children[0];
+  }
+
+  const total = root.sizes.reduce((sum, size) => sum + size, 0);
+  root.sizes = total > 0
+    ? root.sizes.map((size) => (size / total) * 100)
+    : root.children.map(() => 100 / root.children.length);
+
+  return root;
+}
+
+const PANES_DEBUG = import.meta.env.DEV;
+
+function summarizePanel(node: PaneNode | null) {
+  if (node?.type !== "panel") return null;
+  return {
+    paneId: node.id,
+    activeTabId: node.activeTabId,
+    tabs: node.tabs.map((tab) => ({
+      tabId: tab.id,
+      sessionId: tab.sessionId ?? null,
+      cliTool: tab.cliTool ?? (tab.launchClaude ? "claude" : "none"),
+      projectPath: tab.projectPath,
+    })),
+  };
+}
+
+function debugPanes(event: string, payload: Record<string, unknown>): void {
+  if (!PANES_DEBUG) return;
+  devDebugLog("panes-store-debug", event, payload);
+}
+
+/** Snapshot of a closed tab so it can be reopened later. */
 interface ClosedTabSnapshot {
   projectId: string;
   projectPath: string;
@@ -163,6 +335,7 @@ interface ClosedTabSnapshot {
   launchClaude?: boolean;
   cliTool?: CliTool;
   ssh?: SshConnectionInfo;
+  wsl?: WslLaunchInfo;
   machineName?: string;
 }
 
@@ -178,6 +351,7 @@ function createClosedTabSnapshot(tab: Tab): ClosedTabSnapshot {
     launchClaude: tab.launchClaude,
     cliTool: tab.cliTool,
     ssh: tab.ssh,
+    wsl: tab.wsl,
     machineName: tab.machineName,
   };
 }
@@ -188,19 +362,19 @@ interface PanesState {
   closedTabs: ClosedTabSnapshot[];
   poppedOutTabs: Set<string>;
 
-  // 派生
+  // Derived helpers
   allPanels: () => Panel[];
   activePane: () => Panel | null;
   findPaneById: (paneId: string) => PaneNode | null;
 
-  // 分屏
+  // Pane layout
   split: (paneId: string, direction: SplitDirection) => void;
   splitRight: (paneId: string) => void;
   splitDown: (paneId: string) => void;
   closePane: (paneId: string) => void;
   resizePanes: (paneId: string, sizes: number[]) => void;
 
-  // 标签
+  // Tabs
   addTab: (paneId: string, opts: CreateTabOptions, activate?: boolean) => void;
   closeTab: (paneId: string, tabId: string) => void;
   togglePinTab: (paneId: string, tabId: string) => void;
@@ -213,14 +387,19 @@ interface PanesState {
   closeOtherTabs: (paneId: string, tabId: string) => void;
   selectTab: (paneId: string, tabId: string) => void;
   setActivePane: (paneId: string) => void;
-  updateTabSession: (paneId: string, tabId: string, sessionId: string) => void;
+  updateTabSession: (paneId: string, tabId: string, sessionId: string, terminalPaneId?: string) => void;
   setTabLaunchState: (
     paneId: string,
     tabId: string,
     launchState: Tab["launchState"],
     launchError?: string,
     orchestratorTaskId?: string,
+    terminalPaneId?: string,
   ) => void;
+  setActiveTerminalPane: (tabId: string, terminalPaneId: string) => void;
+  splitTerminalPane: (tabId: string, terminalPaneId: string, direction: SplitDirection) => void;
+  closeTerminalPane: (tabId: string, terminalPaneId: string) => void;
+  resizeTerminalPanes: (tabId: string, terminalPaneId: string, sizes: number[]) => void;
   openProject: (opts: CreateTabOptions) => void;
   openProjectInPane: (paneId: string, opts: CreateTabOptions) => void;
   nextTab: (paneId: string) => void;
@@ -239,31 +418,34 @@ interface PanesState {
   markTabReclaimed: (tabId: string) => void;
   isTabPoppedOut: (tabId: string) => boolean;
   updateTabClaudeSession: (ptySessionId: string, claudeSessionId: string) => void;
-  setTabDisconnected: (paneId: string, tabId: string, disconnected: boolean) => void;
-  reconnectTab: (paneId: string, tabId: string) => Promise<string | null>;
+  setTabDisconnected: (paneId: string, tabId: string, disconnected: boolean, terminalPaneId?: string) => void;
+  reconnectTab: (paneId: string, tabId: string, terminalPaneId?: string) => Promise<string | null>;
   closeTabBySessionId: (sessionId: string) => void;
-  /** 清除 Tab 的 restoring 状态（恢复完成后调用） */
-  clearRestoring: (paneId: string, tabId: string) => void;
-  /** 获取所有可恢复的终端 Tab（退出时保存用） */
+  /** Clear restoring metadata after a terminal tab finishes recovery. */
+  clearRestoring: (paneId: string, tabId: string, terminalPaneId?: string) => void;
+  /** Collect terminal tabs that can be restored after restart. */
   getRestorableTabs: () => Array<{ tab: Tab; paneId: string }>;
 }
 
 const initialPanel = createPanel();
 
-/** 递归清理重启后不可恢复的状态 */
+/** Clean non-restorable runtime state after layout rehydration. */
 function cleanRehydratedPanes(node: PaneNode) {
   if (node.type === "panel") {
     for (const tab of node.tabs) {
       if (tab.contentType === "terminal") {
-        // 保存旧 sessionId 用于加载输出文件
-        if (tab.sessionId) {
-          tab.savedSessionId = tab.sessionId;
-          tab.restoring = true;
+        syncTabTerminalState(tab);
+        for (const leaf of collectTerminalLeaves(tab.terminalRootPane)) {
+          if (leaf.sessionId) {
+            leaf.savedSessionId = leaf.sessionId;
+            leaf.restoring = true;
+          }
+          leaf.sessionId = null;
+          if (leaf.resumeId === "new") {
+            leaf.resumeId = undefined;
+          }
         }
-        tab.sessionId = null;
-        if (tab.resumeId === "new") {
-          tab.resumeId = undefined;
-        }
+        syncTabTerminalState(tab);
       }
       if (tab.contentType === "editor") {
         tab.dirty = false;
@@ -348,7 +530,6 @@ export const usePanesStore = create<PanesState>()(
       const closingPane = findPane(get().rootPane, paneId);
       if (closingPane?.type === "panel") {
         const recoverableTabs: ClosedTabSnapshot[] = closingPane.tabs
-          .filter((t) => t.projectPath && t.contentType === "terminal")
           .map(createClosedTabSnapshot);
         if (recoverableTabs.length > 0) {
           set((state) => {
@@ -388,42 +569,12 @@ export const usePanesStore = create<PanesState>()(
           }
         }
 
-        // 清理空 split 节点链（0 个子节点时从树中移除）
-        // 注意：1 个子节点的 split 保留不折叠，避免 React remount 终端
-        let emptyNodeId: string | null =
-          parent.children.length === 0 ? parent.id : null;
-        while (emptyNodeId) {
-          const gpResult = findParent(state.rootPane, emptyNodeId);
-          if (!gpResult) break;
-
-          if (gpResult.parent === null) {
-            // 空 split 是根节点 → 替换为新空面板
-            const newPane = createPanel();
-            state.rootPane = newPane;
-            state.activePaneId = newPane.id;
-            break;
-          }
-
-          const gp = gpResult.parent;
-          const gpIdx = gpResult.index;
-          gp.children.splice(gpIdx, 1);
-          gp.sizes.splice(gpIdx, 1);
-
-          const gpTotal = gp.sizes.reduce((a, b) => a + b, 0);
-          gp.sizes = gpTotal > 0
-            ? gp.sizes.map((s) => (s / gpTotal) * 100)
-            : gp.sizes.map(() => 100 / gp.sizes.length);
-
-          if (gp.children.length > 0) {
-            const nextIdx = Math.min(gpIdx, gp.children.length - 1);
-            const panels = collectPanels(gp.children[nextIdx]);
-            if (panels.length > 0) {
-              state.activePaneId = panels[0].id;
-            }
-            emptyNodeId = null;
-          } else {
-            // grandparent 也变空了，继续向上清理
-            emptyNodeId = gp.id;
+        state.rootPane = normalizePaneTree(state.rootPane);
+        const activePane = findPane(state.rootPane, state.activePaneId);
+        if (activePane?.type !== "panel") {
+          const panels = collectPanels(state.rootPane);
+          if (panels.length > 0) {
+            state.activePaneId = panels[0].id;
           }
         }
       });
@@ -497,6 +648,24 @@ export const usePanesStore = create<PanesState>()(
     },
 
     moveTab: (fromPaneId, toPaneId, tabId, toIndex?) => {
+      const beforeState = get();
+      const beforeFromPane = findPane(beforeState.rootPane, fromPaneId);
+      const beforeToPane = findPane(beforeState.rootPane, toPaneId);
+      const movingTab =
+        beforeFromPane?.type === "panel"
+          ? beforeFromPane.tabs.find((t) => t.id === tabId) ?? null
+          : null;
+      debugPanes("moveTab.begin", {
+        fromPaneId,
+        toPaneId,
+        tabId,
+        toIndex: toIndex ?? null,
+        activePaneId: beforeState.activePaneId,
+        movingSessionId: movingTab?.sessionId ?? null,
+        cliTool: movingTab?.cliTool ?? (movingTab?.launchClaude ? "claude" : "none"),
+        fromPane: summarizePanel(beforeFromPane),
+        toPane: summarizePanel(beforeToPane),
+      });
       set((state) => {
         const fromPane = findPane(state.rootPane, fromPaneId);
         const toPane = findPane(state.rootPane, toPaneId);
@@ -520,14 +689,54 @@ export const usePanesStore = create<PanesState>()(
         state.activePaneId = toPaneId;
       });
 
-      // 源面板空了则关闭（closePane 内部有独立 set，不可嵌套）
+      const afterState = get();
+      const afterFromPane = findPane(afterState.rootPane, fromPaneId);
+      const afterToPane = findPane(afterState.rootPane, toPaneId);
+      debugPanes("moveTab.end", {
+        fromPaneId,
+        toPaneId,
+        tabId,
+        activePaneId: afterState.activePaneId,
+        fromPane: summarizePanel(afterFromPane),
+        toPane: summarizePanel(afterToPane),
+      });
+
+      // closePane uses its own state update, so do this after the move completes.
       const fromPane = findPane(get().rootPane, fromPaneId);
       if (fromPane?.type === "panel" && fromPane.tabs.length === 0) {
+        debugPanes("moveTab.close-empty-pane", {
+          paneId: fromPaneId,
+          tabId,
+        });
         get().closePane(fromPaneId);
+
+        const targetPane = findPane(get().rootPane, toPaneId);
+        if (targetPane?.type === "panel" && targetPane.tabs.some((t) => t.id === tabId)) {
+          debugPanes("moveTab.restore-target-focus", {
+            paneId: toPaneId,
+            tabId,
+          });
+          get().selectTab(toPaneId, tabId);
+        }
       }
     },
 
     splitAndMoveTab: (paneId, tabId, direction) => {
+      const beforeState = get();
+      const beforePane = findPane(beforeState.rootPane, paneId);
+      const movingTab =
+        beforePane?.type === "panel"
+          ? beforePane.tabs.find((t) => t.id === tabId) ?? null
+          : null;
+      debugPanes("splitAndMoveTab.begin", {
+        paneId,
+        tabId,
+        direction,
+        activePaneId: beforeState.activePaneId,
+        movingSessionId: movingTab?.sessionId ?? null,
+        cliTool: movingTab?.cliTool ?? (movingTab?.launchClaude ? "claude" : "none"),
+        sourcePane: summarizePanel(beforePane),
+      });
       const directionMap: Record<SplitDirection, "horizontal" | "vertical"> = {
         right: "horizontal",
         down: "vertical",
@@ -537,16 +746,16 @@ export const usePanesStore = create<PanesState>()(
       set((state) => {
         const sourcePane = findPane(state.rootPane, paneId);
         if (sourcePane?.type !== "panel") return;
-        if (sourcePane.tabs.length <= 1) return; // 不允许移走唯一标签
+        if (sourcePane.tabs.length <= 1) return; // Never move the only tab out of a pane.
 
         const tabIndex = sourcePane.tabs.findIndex((t) => t.id === tabId);
         if (tabIndex === -1) return;
 
-        // 取出 tab，创建 plain copy 避免 Immer orphaned draft proxy 问题
+        // Copy the tab out of the draft to avoid keeping an orphaned Immer proxy around.
         const [draftTab] = sourcePane.tabs.splice(tabIndex, 1);
         const tab: Tab = { ...draftTab };
 
-        // 更新源面板 activeTabId
+        // Update the source pane's active tab after removing the moved tab.
         if (sourcePane.activeTabId === tabId) {
           const newIdx = Math.min(tabIndex, sourcePane.tabs.length - 1);
           sourcePane.activeTabId = sourcePane.tabs[newIdx].id;
@@ -591,6 +800,15 @@ export const usePanesStore = create<PanesState>()(
         }
 
         state.activePaneId = newPane.id;
+      });
+
+      const afterState = get();
+      debugPanes("splitAndMoveTab.end", {
+        paneId,
+        tabId,
+        direction,
+        activePaneId: afterState.activePaneId,
+        panels: collectPanels(afterState.rootPane).map((panel) => summarizePanel(panel)),
       });
     },
 
@@ -650,7 +868,7 @@ export const usePanesStore = create<PanesState>()(
         }
       });
 
-      // 如果所有标签都被关闭，关闭面板
+      // Close the pane if every tab was removed.
       const afterPane = findPane(get().rootPane, paneId);
       if (afterPane?.type === "panel" && afterPane.tabs.length === 0) {
         get().closePane(paneId);
@@ -712,32 +930,64 @@ export const usePanesStore = create<PanesState>()(
         const pane = findPane(state.rootPane, paneId);
         if (pane?.type !== "panel") return;
         pane.activeTabId = tabId;
+        const tab = pane.tabs.find((item) => item.id === tabId);
+        if (tab?.contentType === "terminal") {
+          syncTabTerminalState(tab);
+        }
         state.activePaneId = paneId;
       });
     },
 
     setActivePane: (paneId) => set({ activePaneId: paneId }),
 
-    updateTabSession: (paneId, tabId, sessionId) => {
+    updateTabSession: (_paneId, tabId, sessionId, terminalPaneId) => {
       set((state) => {
-        const pane = findPane(state.rootPane, paneId);
-        if (pane?.type !== "panel") return;
-        const tab = pane.tabs.find((t) => t.id === tabId);
-        if (!tab) return;
-        tab.sessionId = sessionId;
-        if (tab.contentType === "terminal") {
-          tab.launchState = "ready";
-          tab.launchError = undefined;
+        const location = findTabLocation(state.rootPane, tabId);
+        if (!location) return;
+        const { tab } = location;
+        if (tab.contentType !== "terminal") {
+          tab.sessionId = sessionId;
+          return;
         }
+
+        syncTabTerminalState(tab);
+        const leafId = terminalPaneId ?? tab.activeTerminalPaneId;
+        const leaf = leafId && tab.terminalRootPane
+          ? findTerminalPane(tab.terminalRootPane, leafId)
+          : null;
+        if (leaf?.type !== "leaf") return;
+
+        leaf.sessionId = sessionId;
+        leaf.launchState = "ready";
+        leaf.launchError = undefined;
+        syncTabTerminalState(tab);
       });
     },
 
-    setTabLaunchState: (paneId, tabId, launchState, launchError, orchestratorTaskId) => {
+    setTabLaunchState: (paneId, tabId, launchState, launchError, orchestratorTaskId, terminalPaneId) => {
       set((state) => {
         const pane = findPane(state.rootPane, paneId);
         if (pane?.type !== "panel") return;
         const tab = pane.tabs.find((t) => t.id === tabId);
         if (!tab || tab.contentType !== "terminal") return;
+
+        syncTabTerminalState(tab);
+        const leafId = terminalPaneId ?? tab.activeTerminalPaneId;
+        const leaf = leafId && tab.terminalRootPane
+          ? findTerminalPane(tab.terminalRootPane, leafId)
+          : null;
+
+        if (leaf?.type === "leaf") {
+          leaf.launchState = launchState;
+          leaf.launchError = launchError;
+          if (orchestratorTaskId !== undefined) {
+            leaf.orchestratorTaskId = orchestratorTaskId;
+          }
+          if (launchState === "failed") {
+            leaf.sessionId = null;
+          }
+        }
+
         tab.launchState = launchState;
         tab.launchError = launchError;
         if (orchestratorTaskId !== undefined) {
@@ -746,6 +996,116 @@ export const usePanesStore = create<PanesState>()(
         if (launchState === "failed") {
           tab.sessionId = null;
         }
+        syncTabTerminalState(tab);
+      });
+    },
+
+    setActiveTerminalPane: (tabId, terminalPaneId) => {
+      set((state) => {
+        const location = findTabLocation(state.rootPane, tabId);
+        if (!location) return;
+        const { tab } = location;
+        if (tab.contentType !== "terminal" || !tab.terminalRootPane) return;
+        if (!findTerminalPane(tab.terminalRootPane, terminalPaneId)) return;
+        tab.activeTerminalPaneId = terminalPaneId;
+        syncTabTerminalState(tab);
+      });
+    },
+
+    splitTerminalPane: (tabId, terminalPaneId, direction) => {
+      const directionMap: Record<SplitDirection, "horizontal" | "vertical"> = {
+        right: "horizontal",
+        down: "vertical",
+      };
+      set((state) => {
+        const location = findTabLocation(state.rootPane, tabId);
+        if (!location) return;
+        const { tab } = location;
+        if (tab.contentType !== "terminal" || !tab.terminalRootPane) return;
+        const target = findTerminalPane(tab.terminalRootPane, terminalPaneId);
+        if (target?.type !== "leaf") return;
+
+        const newLeaf = cloneTerminalLeaf(target);
+        const splitDirection = directionMap[direction];
+        const parentResult = findTerminalPaneParent(tab.terminalRootPane, terminalPaneId);
+
+        if (!parentResult || parentResult.parent === null) {
+          tab.terminalRootPane = {
+            type: "split",
+            id: generateId("terminal-split"),
+            direction: splitDirection,
+            children: [target, newLeaf],
+            sizes: [50, 50],
+          };
+        } else if (parentResult.parent.direction === splitDirection) {
+          parentResult.parent.children.splice(parentResult.index + 1, 0, newLeaf);
+          const newSize = 100 / parentResult.parent.children.length;
+          parentResult.parent.sizes = parentResult.parent.children.map(() => newSize);
+        } else {
+          parentResult.parent.children[parentResult.index] = {
+            type: "split",
+            id: generateId("terminal-split"),
+            direction: splitDirection,
+            children: [target, newLeaf],
+            sizes: [50, 50],
+          };
+        }
+
+        tab.activeTerminalPaneId = newLeaf.id;
+        syncTabTerminalState(tab);
+      });
+    },
+
+    closeTerminalPane: (tabId, terminalPaneId) => {
+      set((state) => {
+        const location = findTabLocation(state.rootPane, tabId);
+        if (!location) return;
+        const { tab } = location;
+        if (tab.contentType !== "terminal" || !tab.terminalRootPane) return;
+
+        const leaves = collectTerminalLeaves(tab.terminalRootPane);
+        if (leaves.length <= 1) return;
+
+        const parentResult = findTerminalPaneParent(tab.terminalRootPane, terminalPaneId);
+        if (!parentResult) return;
+        if (parentResult.parent === null) return;
+
+        const parent = parentResult.parent;
+        parent.children.splice(parentResult.index, 1);
+        parent.sizes.splice(parentResult.index, 1);
+
+        if (parent.children.length === 1) {
+          const gpResult = findTerminalPaneParent(tab.terminalRootPane, parent.id);
+          if (!gpResult || gpResult.parent === null) {
+            tab.terminalRootPane = parent.children[0];
+          } else {
+            gpResult.parent.children[gpResult.index] = parent.children[0];
+          }
+        } else {
+          const total = parent.sizes.reduce((sum, size) => sum + size, 0);
+          parent.sizes = total > 0
+            ? parent.sizes.map((size) => (size / total) * 100)
+            : parent.children.map(() => 100 / parent.children.length);
+        }
+
+        const nextLeaves = collectTerminalLeaves(tab.terminalRootPane);
+        tab.activeTerminalPaneId = nextLeaves[Math.min(parentResult.index, nextLeaves.length - 1)]?.id;
+        syncTabTerminalState(tab);
+      });
+    },
+
+    resizeTerminalPanes: (tabId, terminalPaneId, sizes) => {
+      set((state) => {
+        const location = findTabLocation(state.rootPane, tabId);
+        if (!location) return;
+        const { tab } = location;
+        if (tab.contentType !== "terminal" || !tab.terminalRootPane) return;
+        const split = findTerminalPane(tab.terminalRootPane, terminalPaneId);
+        if (split?.type !== "split") return;
+        if (sizes.length !== split.children.length) return;
+        const total = sizes.reduce((sum, size) => sum + size, 0);
+        if (total <= 0) return;
+        split.sizes = sizes.map((size) => (size / total) * 100);
       });
     },
 
@@ -754,7 +1114,15 @@ export const usePanesStore = create<PanesState>()(
         const update = (node: PaneNode): boolean => {
           if (node.type === "panel") {
             for (const tab of node.tabs) {
-              if (tab.sessionId === ptySessionId) {
+              if (tab.contentType === "terminal" && tab.terminalRootPane) {
+                for (const leaf of collectTerminalLeaves(tab.terminalRootPane)) {
+                  if (leaf.sessionId === ptySessionId) {
+                    leaf.resumeId = claudeSessionId;
+                    syncTabTerminalState(tab);
+                    return true;
+                  }
+                }
+              } else if (tab.sessionId === ptySessionId) {
                 tab.resumeId = claudeSessionId;
                 return true;
               }
@@ -852,7 +1220,7 @@ export const usePanesStore = create<PanesState>()(
         const tab = pane.tabs.find((t) => t.id === tabId);
         if (!tab) return;
         tab.minimized = true;
-        // 如果当前活动标签被最小化，切换到下一个非最小化标签
+        // If the active tab is minimized, switch to the next visible tab.
         if (pane.activeTabId === tabId) {
           const nextVisible = pane.tabs.find((t) => t.id !== tabId && !t.minimized);
           if (nextVisible) {
@@ -891,6 +1259,7 @@ export const usePanesStore = create<PanesState>()(
         workspacePath: lastClosed.workspacePath,
         cliTool: lastClosed.cliTool,
         ssh: lastClosed.ssh,
+        wsl: lastClosed.wsl,
         machineName: lastClosed.machineName,
       });
     },
@@ -899,7 +1268,7 @@ export const usePanesStore = create<PanesState>()(
       const active = get().activePane();
       if (!active) return;
 
-      // 复用已有 tab
+      // Reuse the existing tab if the project is already open here.
       const existing = active.tabs.find(
         (t) => t.contentType === "mcp-config" && t.projectPath === projectPath
       );
@@ -1011,7 +1380,7 @@ export const usePanesStore = create<PanesState>()(
     },
 
     openEditor: (projectPath, filePath, title) => {
-      // 代理到 EditorTabsStore + 切换到 files 模式
+      // Delegate to the editor tab store and switch to files mode.
       useEditorTabsStore.getState().openFile(projectPath, filePath, title);
       const activityState = useActivityBarStore.getState();
       if (activityState.appViewMode !== "files") {
@@ -1039,7 +1408,7 @@ export const usePanesStore = create<PanesState>()(
         const next = new Set(state.poppedOutTabs);
         next.delete(tabId);
         state.poppedOutTabs = next;
-        // 递增 reclaimKey 触发 TerminalView remount
+        // Bump reclaimKey so TerminalView remounts after a popped-out tab returns.
         const panels = collectPanels(state.rootPane);
         for (const panel of panels) {
           const tab = panel.tabs.find((t) => t.id === tabId);
@@ -1053,14 +1422,22 @@ export const usePanesStore = create<PanesState>()(
 
     isTabPoppedOut: (tabId) => get().poppedOutTabs.has(tabId),
 
-    setTabDisconnected: (paneId, tabId, disconnected) => {
+    setTabDisconnected: (_paneId, tabId, disconnected, terminalPaneId) => {
       set((state) => {
-        const pane = findPane(state.rootPane, paneId);
-        if (pane?.type !== "panel") return;
-        const tab = pane.tabs.find((t) => t.id === tabId);
+        const location = findTabLocation(state.rootPane, tabId);
+        const tab = location?.tab;
         if (!tab) return;
-        tab.disconnected = disconnected;
-        // 更新标题：断连时加 ⚡，重连时移除
+        if (tab.contentType === "terminal" && tab.terminalRootPane) {
+          const leafId = terminalPaneId ?? tab.activeTerminalPaneId;
+          const leaf = leafId ? findTerminalPane(tab.terminalRootPane, leafId) : null;
+          if (leaf?.type === "leaf") {
+            leaf.disconnected = disconnected;
+          }
+          syncTabTerminalState(tab);
+        } else {
+          tab.disconnected = disconnected;
+        }
+        // 更新标题：断连时加闪电，重连时移除
         if (tab.ssh && tab.machineName) {
           const name = tab.projectPath.split(/[/\\]/).pop() || "Terminal";
           if (disconnected) {
@@ -1072,13 +1449,17 @@ export const usePanesStore = create<PanesState>()(
       });
     },
 
-    reconnectTab: async (paneId, tabId) => {
+    reconnectTab: async (_paneId, tabId, terminalPaneId) => {
       // 从 Tab 数据中提取创建参数
       const snapshot = get();
-      const pane = findPane(snapshot.rootPane, paneId);
-      if (pane?.type !== "panel") return null;
-      const tab = pane.tabs.find((t) => t.id === tabId);
+      const location = findTabLocation(snapshot.rootPane, tabId);
+      const tab = location?.tab;
       if (!tab || !tab.projectPath) return null;
+      const terminalLeaf =
+        tab.contentType === "terminal" && tab.terminalRootPane
+          ? findTerminalPane(tab.terminalRootPane, terminalPaneId ?? tab.activeTerminalPaneId ?? "")
+          : null;
+      const leaf = terminalLeaf?.type === "leaf" ? terminalLeaf : null;
 
       try {
         await ensureListeners();
@@ -1086,22 +1467,34 @@ export const usePanesStore = create<PanesState>()(
           projectPath: tab.projectPath,
           cols: 80,
           rows: 24,
-          workspaceName: tab.workspaceName,
-          providerId: tab.providerId,
-          workspacePath: tab.workspacePath,
-          cliTool: tab.cliTool,
-          ssh: tab.ssh,
+          workspaceName: leaf?.workspaceName ?? tab.workspaceName,
+          providerId: leaf?.providerId ?? tab.providerId,
+          workspacePath: leaf?.workspacePath ?? tab.workspacePath,
+          cliTool: leaf?.cliTool ?? tab.cliTool,
+          ssh: leaf?.ssh ?? tab.ssh,
+          wsl: leaf?.wsl ?? tab.wsl,
         });
 
         // 更新 tab 的 sessionId 和断连状态
         set((state) => {
-          const p = findPane(state.rootPane, paneId);
-          if (p?.type !== "panel") return;
-          const t = p.tabs.find((x) => x.id === tabId);
+          const currentLocation = findTabLocation(state.rootPane, tabId);
+          const t = currentLocation?.tab;
           if (!t) return;
-          t.sessionId = sessionId;
-          t.disconnected = false;
-          // 恢复标题
+          if (t.contentType === "terminal" && t.terminalRootPane) {
+            const currentLeaf = findTerminalPane(
+              t.terminalRootPane,
+              terminalPaneId ?? t.activeTerminalPaneId ?? ""
+            );
+            if (currentLeaf?.type === "leaf") {
+              currentLeaf.sessionId = sessionId;
+              currentLeaf.disconnected = false;
+            }
+            syncTabTerminalState(t);
+          } else {
+            t.sessionId = sessionId;
+            t.disconnected = false;
+          }
+          // Restore the original SSH tab title after reconnection succeeds.
           if (t.ssh && t.machineName) {
             const name = t.projectPath.split(/[/\\]/).pop() || "Terminal";
             t.title = `[${t.machineName}] ${name}`;
@@ -1118,20 +1511,40 @@ export const usePanesStore = create<PanesState>()(
     closeTabBySessionId: (sessionId) => {
       const panels = collectPanels(get().rootPane);
       for (const panel of panels) {
-        const tab = panel.tabs.find((t) => t.sessionId === sessionId);
+        const tab = panel.tabs.find((t) => {
+          if (t.contentType === "terminal" && t.terminalRootPane) {
+            return collectTerminalLeaves(t.terminalRootPane).some((leaf) => leaf.sessionId === sessionId);
+          }
+          return t.sessionId === sessionId;
+        });
         if (tab) {
+          if (tab.contentType === "terminal" && tab.terminalRootPane) {
+            const leaf = collectTerminalLeaves(tab.terminalRootPane)
+              .find((item) => item.sessionId === sessionId);
+            if (leaf && collectTerminalLeaves(tab.terminalRootPane).length > 1) {
+              get().closeTerminalPane(tab.id, leaf.id);
+              return;
+            }
+          }
           get().closeTab(panel.id, tab.id);
           return;
         }
       }
     },
 
-    clearRestoring: (paneId, tabId) => {
+    clearRestoring: (_paneId, tabId, terminalPaneId) => {
       set((state) => {
-        const pane = findPane(state.rootPane, paneId);
-        if (pane?.type === "panel") {
-          const tab = pane.tabs.find((t) => t.id === tabId);
-          if (tab) {
+        const location = findTabLocation(state.rootPane, tabId);
+        const tab = location?.tab;
+        if (tab) {
+          if (tab.contentType === "terminal" && tab.terminalRootPane) {
+            const leaf = findTerminalPane(tab.terminalRootPane, terminalPaneId ?? tab.activeTerminalPaneId ?? "");
+            if (leaf?.type === "leaf") {
+              leaf.restoring = false;
+              leaf.savedSessionId = undefined;
+            }
+            syncTabTerminalState(tab);
+          } else {
             tab.restoring = false;
             tab.savedSessionId = undefined;
           }
@@ -1145,6 +1558,7 @@ export const usePanesStore = create<PanesState>()(
       for (const panel of panels) {
         for (const tab of panel.tabs) {
           if (tab.contentType === "terminal" && tab.projectPath) {
+            syncTabTerminalState(tab);
             result.push({ tab, paneId: panel.id });
           }
         }
@@ -1154,11 +1568,11 @@ export const usePanesStore = create<PanesState>()(
   })),
   {
     name: "cc-panes-layout",
-    version: 2,
+    version: 3,
     migrate: (persistedState, version) => {
       const state = persistedState as Record<string, unknown>;
       if (version < 2) {
-        // v1 → v2: launchClaude: true → cliTool: "claude"
+        // v1 -> v2: migrate launchClaude=true tabs to cliTool="claude"
         function migrateNode(node: PaneNode) {
           if (node.type === "panel") {
             for (const tab of node.tabs) {
@@ -1174,19 +1588,33 @@ export const usePanesStore = create<PanesState>()(
           migrateNode(state.rootPane as PaneNode);
         }
       }
+      if (version < 3 && state.rootPane) {
+        const migrateTerminalTabs = (node: PaneNode) => {
+          if (node.type === "panel") {
+            for (const tab of node.tabs) {
+              if (tab.contentType === "terminal") {
+                syncTabTerminalState(tab);
+              }
+            }
+          } else {
+            node.children.forEach(migrateTerminalTabs);
+          }
+        };
+        migrateTerminalTabs(state.rootPane as PaneNode);
+      }
       return state;
     },
     partialize: (state) => ({
       rootPane: state.rootPane,
       activePaneId: state.activePaneId,
-      // poppedOutTabs 不持久化（重启后弹出窗口不存在）
+      // poppedOutTabs is runtime-only; popped windows do not survive restart.
     }),
     merge: (persistedState, currentState) => {
       const merged = {
         ...currentState,
         ...(persistedState as object),
       };
-      // persistedState 来自 JSON.parse，未被 Immer 冻结，可安全修改
+      // persistedState comes from JSON.parse and is safe to normalize in place.
       if (persistedState && (persistedState as Partial<PanesState>).rootPane) {
         cleanRehydratedPanes((merged as PanesState).rootPane);
       }
